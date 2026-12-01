@@ -19,6 +19,16 @@ http://127.0.0.1:8025
 
 SMTP 服务地址：`127.0.0.1:1025`。
 
+## Windows 原生启动
+
+将 [Windows 版 Mailpit](https://github.com/axllent/mailpit/releases)解压到 `$HOME\.yeying\bin`，用 PowerShell 启动。
+
+```powershell
+& "$HOME\.yeying\bin\mailpit.exe" --smtp 127.0.0.1:11025 --listen 127.0.0.1:18025 --database "$HOME\.yeying\mailpit.db"
+```
+
+收件箱为 `http://127.0.0.1:18025`，按 `Ctrl+C` 停止。
+
 ## 配置 Node 本地开发环境
 
 在 Node 项目的 `config.js` 中设置邮件服务：
@@ -31,6 +41,8 @@ mail: {
   from: 'YeYing Local <no-reply@localhost>'
 }
 ```
+
+用上面的 Windows 原生命令启动时，将 `mail.port` 填为 `11025`。
 
 Mailpit 默认不需要 SMTP 认证。若本地 `run/secrets.enc.json` 已配置 SMTP 凭据，Node 会尝试认证并导致投递失败；确认这些凭据只用于本地 Mailpit 时，可在 Node 项目中移除：
 
@@ -73,4 +85,4 @@ MAILPIT_MAX_MESSAGES=500
 ./stop.sh
 ```
 
-Mailpit 不保存邮件数据卷。停止并重新创建服务后，已捕获邮件会被清空。
+本仓库的 Compose 模板使用临时邮件库。重新创建容器后，已捕获的邮件会被清空。

@@ -68,6 +68,8 @@
 
 - [middleware/redis/.env.template](./middleware/redis/.env.template)
 
+Windows 原生启动见 [PostgreSQL](./middleware/postgresql/README.md#windows-原生启动) 和 [Mailpit](./middleware/mailpit/README.md#windows-原生启动)。
+
 ## 部署约定
 
 - 所有编译后的二进制文件统一放到 `$HOME/.yeying/bin`
