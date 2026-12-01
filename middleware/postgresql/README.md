@@ -1,5 +1,20 @@
 # 启动数据库
 
+## Windows 原生启动
+
+安装 [PostgreSQL 16](https://www.postgresql.org/download/windows/)，将其 `bin` 目录加入 `PATH`。在 PowerShell 使用同一数据目录启停。
+
+```powershell
+$pgData = Join-Path $HOME 'yeying-pgdata'
+
+# 仅首次初始化
+initdb.exe -D $pgData -U postgres -A scram-sha-256 -W -E UTF8
+# 启动
+pg_ctl.exe -D $pgData -l (Join-Path $pgData 'postgresql.log') -o '-h 127.0.0.1 -p 15432' -w start
+# 停止
+pg_ctl.exe -D $pgData -m fast -w stop
+```
+
 ## 设置首次启动的初始化命令（可选）
 
 ```shell
