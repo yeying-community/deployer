@@ -19,7 +19,12 @@ init_log_file() {
     local logfile_name=$1
     local logfile_dir="/opt/logs"
 
-    LOGFILE="${logfile_dir}/${logfile_name}"
+    if [[ "$logfile_name" == /* ]]; then
+        LOGFILE="$logfile_name"
+        logfile_dir=$(dirname "$LOGFILE")
+    else
+        LOGFILE="${logfile_dir}/${logfile_name}"
+    fi
     mkdir -p "$logfile_dir"
     touch "$LOGFILE"
 

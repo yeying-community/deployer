@@ -76,7 +76,7 @@ if ! command -v jq >/dev/null 2>&1; then
     exit 1
 fi
 
-init_log_file "check-code-status.log"
+init_log_file "${COMPILE_PACKAGES_LOG_FILE:-/opt/logs/package.log}"
 
 lock_file="${COMPILE_PACKAGES_LOCK_FILE:-/tmp/operator-compile-packages.lock}"
 lock_notice_file="${COMPILE_PACKAGES_LOCK_NOTICE_FILE:-${lock_file}.notice}"
