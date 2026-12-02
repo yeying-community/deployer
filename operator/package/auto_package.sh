@@ -10,7 +10,7 @@ state_dir="${AUTO_PACKAGE_STATE_DIR:-/var/lib/deployer-auto-package}"
 code_root="${AUTO_PACKAGE_CODE_ROOT:-/root/code}"
 compile_script="${AUTO_PACKAGE_COMPILE_SCRIPT:-${script_dir}/compile_packages.sh}"
 lock_file="${AUTO_PACKAGE_LOCK_FILE:-/tmp/operator-auto-package.lock}"
-log_file="${AUTO_PACKAGE_LOG_FILE:-/opt/logs/auto-package.log}"
+log_file="${AUTO_PACKAGE_LOG_FILE:-/opt/logs/package.log}"
 initialize=0
 check_only=0
 initialize_repository=""
@@ -360,7 +360,10 @@ done
 
 log "starting automatic release for: ${selected_repositories[*]}"
 set +e
-COMPILE_PACKAGES_LOCK_BUSY_EXIT_CODE=75 COMPILE_PACKAGES_LOCK_HELD=1 "$compile_script" "${compile_args[@]}" 2>&1 | tee -a "$log_file"
+COMPILE_PACKAGES_LOG_FILE="$log_file" \
+    COMPILE_PACKAGES_LOCK_BUSY_EXIT_CODE=75 \
+    COMPILE_PACKAGES_LOCK_HELD=1 \
+    "$compile_script" "${compile_args[@]}" >/dev/null 2>&1
 compile_status=${PIPESTATUS[0]}
 set -e
 if [[ "$compile_status" -eq 75 ]]; then

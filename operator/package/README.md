@@ -6,8 +6,8 @@
 
 | 文件 | 用途 | 本地配置或日志 |
 | --- | --- | --- |
-| `compile_packages.sh` | 从 `main` 创建 release tag，构建、校验并上传所选仓库的制品 | `manual-package.conf`、`.env`；`/opt/logs/check-code-status.log` |
-| `auto_package.sh` | 定时检查自动名单中的路径变化，发布受影响仓库 | `auto-package.conf`；`/opt/logs/auto-package.log` |
+| `compile_packages.sh` | 从 `main` 创建 release tag，构建、校验并上传所选仓库的制品 | `manual-package.conf`、`.env`；`/opt/logs/package.log` |
+| `auto_package.sh` | 定时检查自动名单中的路径变化，发布受影响仓库 | `auto-package.conf`；`/opt/logs/package.log` |
 | `package_manifest.sh` | 校验 manifest、制品摘要和归档结构 | 无 |
 | `transfer_packages.sh` | 在 `/opt/package` 和 WebDAV 目录之间传输单个制品 | `.env`；`/opt/logs/transfer-packages.log` |
 | `manual-package.conf` | 手动打包默认处理的源码仓库名单 | 每行一个仓库名 |
@@ -77,6 +77,13 @@ systemctl enable --now deployer-auto-package.timer
 ```bash
 cd /root/code/deployer/operator/package
 ./compile_packages.sh --publish
+```
+
+手动打包、自动打包和两者调用的编译流程共用 `/opt/logs/package.log`。查看最近记录或实时跟踪：
+
+```bash
+tail -n 200 /opt/logs/package.log
+tail -f /opt/logs/package.log
 ```
 
 默认从仓库最大语义版本递增 patch。需要递增 minor 或 major 时传入 `--bump minor` 或 `--bump major`。版本文件变更只存在于 tag 指向的 release commit，不推送到社区 `main`；tag 记录打包时的 `main` 源码提交，制品名和 manifest 使用该 `main` commit 的短哈希。脚本会比较 `origin/main` 与最新 release tag 记录的源码提交：相同则跳过，不创建新 tag、不构建也不上传。需要重新生成已有版本的制品时，显式传入 `--tag REPOSITORY:vVERSION` 可重建该 tag。单个 artifact 可通过 `--unit-version REPOSITORY:UNIT=VERSION` 覆盖版本。
@@ -154,10 +161,10 @@ systemctl list-timers deployer-auto-package.timer
 systemctl start deployer-auto-package.service
 systemctl status deployer-auto-package.service
 journalctl -u deployer-auto-package.service -n 100 --no-pager
-tail -n 100 /opt/logs/auto-package.log
+tail -n 100 /opt/logs/package.log
 ```
 
-自动任务与人工发布共用编译锁，避免并发。无相关变更时只推进该仓库检查点；有相关变更时只发布受影响仓库。成功上传 manifest 后才推进检查点。失败 tag 保存在 `/var/lib/deployer-auto-package/<repository>.pending` 并在下轮复用；若进程在创建 tag 后退出，下一轮会根据 tag 的 `Source-Commit` 恢复重试。如果该 tag 发布失败期间，受监控的构建输入又发生了新变化，自动任务会保留旧源码作为检查点并用新源码创建后续发布；新包包含完整源码历史变更，日志会记录被替代的 pending tag。`--check` 只报告这一决定，不改动检查点或 pending 文件。
+自动任务与人工发布共用编译锁，避免并发。无相关变更时只推进该仓库检查点；有相关变更时只发布受影响仓库。成功上传 manifest 后才推进检查点。失败 tag 保存在 `/var/lib/deployer-auto-package/<repository>.pending` 并在下轮复用；若进程在创建 tag 后退出，下一轮会根据 tag 的 `Source-Commit` 恢复重试。如果该 tag 发布失败期间，受监控的构建输入又发生了新变化，自动任务会保留旧源码作为检查点并用新源码创建后续发布；新包包含完整源码历史变更，日志会记录被替代的 pending tag。`--check` 只报告这一决定，不改动检查点或 pending 文件。自动检查、构建、校验、上传及手动打包日志统一写入 `/opt/logs/package.log`。
 
 该任务只构建、校验并上传制品，不运行 `upgrade.sh`。若测试环境有轮询升级任务，上传后测试环境可能自动升级；生产升级仍需在部署节点独立执行。暂停定时发布：
 
