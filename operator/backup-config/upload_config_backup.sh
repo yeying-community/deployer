@@ -75,15 +75,19 @@ load_module_backup_config() {
 
 find_latest_config_backup_file() {
     local module_name=$1
-    local pattern cutoff_epoch latest_line latest_epoch latest_file
+    local pattern plain_pattern cutoff_epoch latest_line latest_epoch latest_file
 
     pattern="${BACKUP_CONF_PREFIX}${module_name}*${BACKUP_CONF_SUFFIX}"
+    plain_pattern="${BACKUP_CONF_PREFIX}${module_name}*.tar.gz"
     cutoff_epoch=$(date -d 'yesterday 00:00:00' '+%s')
 
     latest_line=$(
-        find "$backup_dir" -maxdepth 1 -type f -name "$pattern" -printf '%T@ %p\n' 2>/dev/null \
-            | sort -rn \
-            | awk 'NR == 1 { print }'
+        {
+            find "$backup_dir" -maxdepth 1 -type f -name "$pattern" -printf '%T@ %p\n' 2>/dev/null
+            if [[ "$BACKUP_CONF_SUFFIX" == *.gpg ]]; then
+                find "$backup_dir" -maxdepth 1 -type f -name "$plain_pattern" -printf '%T@ %p\n' 2>/dev/null
+            fi
+        } | sort -rn | awk 'NR == 1 { print }'
     )
 
     [[ -n "$latest_line" ]] || return 1
@@ -97,7 +101,67 @@ find_latest_config_backup_file() {
         return 2
     fi
 
+    if [[ "$latest_file" == *.tar.gz && "$BACKUP_CONF_SUFFIX" == *.gpg ]]; then
+        local plaintext_file=$latest_file
+        encrypt_config_backup "$module_name" "$plaintext_file" >/dev/null || return 3
+        latest_file="${plaintext_file%.tar.gz}${BACKUP_CONF_SUFFIX}"
+    fi
+
     printf '%s' "$latest_file"
+}
+
+encrypt_config_backup() {
+    local module_name=$1
+    local source_file=$2
+    local passphrase_file="/data/${module_name}/.passphrase-file"
+    local encrypted_file="${source_file%.tar.gz}${BACKUP_CONF_SUFFIX}"
+    local temporary_file
+
+    if [[ "$source_file" != *.tar.gz || "$encrypted_file" == "$source_file" ]]; then
+        log "ERROR! unsupported plaintext config archive name: ${source_file}"
+        return 1
+    fi
+    if [[ ! -f "$passphrase_file" || -L "$passphrase_file" ]]; then
+        log "ERROR! config backup encryption passphrase is missing: ${passphrase_file}"
+        return 1
+    fi
+    if ! command -v gpg >/dev/null 2>&1; then
+        log "ERROR! gpg is required to encrypt config backup archives"
+        return 1
+    fi
+    if [[ -e "$encrypted_file" || -L "$encrypted_file" ]]; then
+        log "ERROR! encrypted config backup already exists: ${encrypted_file}"
+        return 1
+    fi
+
+    chmod 600 "$passphrase_file"
+    temporary_file=$(mktemp "${backup_dir}/.${module_name}-config-encrypted.XXXXXX")
+    chmod 600 "$temporary_file"
+
+    if ! gpg --batch --yes --pinentry-mode loopback --symmetric --cipher-algo AES256 \
+        --passphrase-file "$passphrase_file" --output "$temporary_file" < "$source_file" \
+        >> "$LOGFILE" 2>&1; then
+        rm -f "$temporary_file"
+        log "ERROR! failed to encrypt config backup: ${source_file}"
+        return 1
+    fi
+
+    if ! gpg --batch --yes --pinentry-mode loopback --passphrase-file "$passphrase_file" \
+        --decrypt "$temporary_file" 2>> "$LOGFILE" | tar -tzf - >/dev/null; then
+        rm -f "$temporary_file"
+        log "ERROR! encrypted config backup verification failed: ${source_file}"
+        return 1
+    fi
+
+    if ! ln "$temporary_file" "$encrypted_file" 2>/dev/null; then
+        rm -f "$temporary_file"
+        log "ERROR! unable to publish encrypted config backup: ${encrypted_file}"
+        return 1
+    fi
+    rm -f "$temporary_file"
+    chmod 600 "$encrypted_file"
+    log "encrypted config backup created: ${encrypted_file}"
+    printf '%s' "$encrypted_file"
 }
 
 upload_backup_file() {
@@ -159,6 +223,11 @@ handle_module() {
         2)
             notify_feishu "CONFIG [ ${module_name} ] 最近配置备份文件早于昨日，无需上传"
             return 0
+            ;;
+        3)
+            log "ERROR! config backup encryption failed for module: ${module_name}"
+            notify_feishu "CONFIG [ ${module_name} ] 配置备份加密失败，无法上传"
+            return 1
             ;;
         *)
             log "ERROR! failed to find config backup file for module: ${module_name}"

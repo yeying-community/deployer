@@ -22,6 +22,8 @@ chmod 600 .env
 - 作用：查找当天或昨天最新的配置备份文件，通过 `common/transfer_file.sh` 上传到 WebDAV，并发送飞书结果通知
 - 日志文件：`/opt/logs/upload-config-backup.log`
 
+当模块配置要求 `.gpg` 归档，而最新本地备份是 `.tar.gz` 时，上传脚本会使用 `/data/<模块名>/.passphrase-file` 通过 GPG AES-256 加密，并验证归档后再上传。明文归档保留在本机受限目录中。口令文件应设置为 `600`，并将恢复副本保存在受限位置。
+
 手动执行：
 
 ```bash
