@@ -106,6 +106,12 @@ else
 fi
 [[ -f "$release_dir/$health_file" && ! -L "$release_dir/$health_file" ]] || { echo 'installed release health entry is missing or is a symlink' >&2; exit 1; }
 
+# Static archives can inherit restrictive build-machine umask permissions.
+# Normalize the extracted web tree so the unprivileged Nginx worker can read it.
+find "$release_dir" -type d -exec chmod 755 {} +
+find "$release_dir" -type f -exec chmod 644 {} +
+chmod 755 "$site_root" "$site_root/releases"
+
 next_link="$site_root/.current.$$"
 ln -s "releases/$package_root" "$next_link"
 replace_symlink_atomically "$next_link" "$site_root/current"

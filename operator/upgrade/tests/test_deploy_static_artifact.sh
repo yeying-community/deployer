@@ -20,6 +20,8 @@ make_archive() {
   local work="$tmp_dir/$root"
   mkdir -p "$work"
   printf '%s\n' "$body" > "$work/index.html"
+  chmod 700 "$work"
+  chmod 600 "$work/index.html"
   tar -czf "$tmp_dir/$root.tar.gz" -C "$tmp_dir" "$root"
   rm -rf "$work"
 }
@@ -38,6 +40,14 @@ new_root=homepage-yeying-web-v1.1.0-2222222
 make_archive "$old_root" old
 run_deploy "$tmp_dir/$old_root.tar.gz" "$old_root"
 [[ "$(readlink "$tmp_dir/deploy/homepage-yeying/current")" == "releases/$old_root" ]]
+if find "$tmp_dir/deploy/homepage-yeying/releases/$old_root" -type d ! -perm 755 -print -quit | grep -q .; then
+  echo 'expected static release directories to be readable and traversable' >&2
+  exit 1
+fi
+if find "$tmp_dir/deploy/homepage-yeying/releases/$old_root" -type f ! -perm 644 -print -quit | grep -q .; then
+  echo 'expected static release files to be world-readable' >&2
+  exit 1
+fi
 
 make_archive "$new_root" new
 if STATIC_DEPLOY_TEST_MODE=1 \
