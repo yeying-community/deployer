@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # compare remote and local versions, then download and upgrade modules if needed
+# use --download-only to fetch the latest artifacts without changing deployments
 
 set -euo pipefail
 shopt -s nullglob
@@ -92,7 +93,9 @@ notify_feishu_enabled="${NOTIFY_FEISHU:-False}"
 file_verify="$(trim "${FILE_VERIFY:-}")"
 
 usage() {
-    log "Usage: $0"
+    log "Usage: $0 [--download-only]"
+    log "  --download-only  download the latest service packages and static artifacts into ${package_root},"
+    log "                   without extracting, stopping services, or changing deployment links"
     log "Read modules from ${config_file}, compare remote/latest and local/current, then upgrade when needed."
 }
 
@@ -322,9 +325,22 @@ verify_downloaded_package() {
     ) >> "$LOGFILE" 2>&1
 }
 
-if [[ $# -ne 0 ]]; then
+download_only=0
+if [[ $# -gt 1 ]]; then
     usage
     exit 1
+fi
+
+if [[ $# -eq 1 ]]; then
+    case "$1" in
+        --download-only)
+            download_only=1
+            ;;
+        *)
+            usage
+            exit 1
+            ;;
+    esac
 fi
 
 validate_file_verify_config || exit 1
@@ -427,6 +443,7 @@ resolve_webdav_dir_url_from_env() {
 }
 
 upgrade_static_units() {
+    local mode=${1:-upgrade}
     local line repository unit_id site_id health_base_url extra
     local manifest_name manifest_pattern manifest_file source_commit package_name package_file artifact_json
     local target_version target_root target_health_path target_site_path current_target current_root current_version
@@ -436,7 +453,7 @@ upgrade_static_units() {
         log "static deployment skipped: optional config is missing: ${static_units_config}"
         return 0
     fi
-    if [[ ! -x "${script_dir}/deploy_static_artifact.sh" ]]; then
+    if [[ "$mode" != "download-only" && ! -x "${script_dir}/deploy_static_artifact.sh" ]]; then
         log "ERROR! static deployment handler is missing: ${script_dir}/deploy_static_artifact.sh"
         overall_status=1
         return 1
@@ -542,6 +559,11 @@ upgrade_static_units() {
             continue
         fi
 
+        if [[ "$mode" == "download-only" ]]; then
+            log "static artifacts downloaded for ${site_id}: ${package_name}"
+            continue
+        fi
+
         static_site_root="${deploy_root}/static/${site_id}"
         current_version=""
         current_root=""
@@ -579,6 +601,69 @@ upgrade_static_units() {
     done < "$static_units_config"
 }
 
+download_latest_service_packages() {
+    local module_name remote_name service_unit
+    local remote_candidates=() target_filename target_verify_filename package_file
+
+    for module_name in "${MODULES[@]}"; do
+        log "\nhandle module [${module_name}] (download only)"
+
+        remote_candidates=()
+        service_unit="${module_name}-service"
+        for remote_name in "${remote_files[@]}"; do
+            if [[ "$remote_name" == "${service_unit}-v"*.tar.gz ]]; then
+                remote_candidates+=("$remote_name")
+            fi
+        done
+
+        if [[ ${#remote_candidates[@]} -eq 0 ]]; then
+            log "ERROR! no remote package found for ${module_name}"
+            overall_status=1
+            continue
+        fi
+
+        if ! select_latest_service_named_item "$module_name" "${remote_candidates[@]}"; then
+            log "ERROR! failed to parse remote package version for ${module_name}"
+            overall_status=1
+            continue
+        fi
+
+        target_filename="$SELECTED_NAME"
+        log "latest package: ${target_filename} (version ${SELECTED_VERSION})"
+
+        if verify_algorithm_enabled; then
+            target_verify_filename="${target_filename}.${file_verify}"
+            if ! bash "$transfer_script" download "$target_verify_filename" 200>&- >> "$LOGFILE" 2>&1; then
+                log "ERROR! failed to download verify file: ${target_verify_filename}"
+                overall_status=1
+                continue
+            fi
+        fi
+
+        if ! bash "$transfer_script" download "$target_filename" 200>&- >> "$LOGFILE" 2>&1; then
+            log "ERROR! failed to download package: ${target_filename}"
+            overall_status=1
+            continue
+        fi
+
+        package_file="${package_root}/${target_filename}"
+        if [[ ! -f "$package_file" ]]; then
+            log "ERROR! downloaded package is missing: ${package_file}"
+            overall_status=1
+            continue
+        fi
+
+        if verify_algorithm_enabled && ! verify_downloaded_package "$target_filename"; then
+            log "ERROR! package verify failed: ${target_filename}"
+            rm -f "$package_file"
+            overall_status=1
+            continue
+        fi
+
+        log "downloaded: ${package_file}"
+    done
+}
+
 if [[ ! -f "$transfer_script" ]]; then
     log "ERROR! transfer script is missing: ${transfer_script}"
     exit 1
@@ -586,7 +671,10 @@ fi
 
 load_webdav_env "$env_file" || exit 1
 resolve_webdav_dir_url_from_env
-mkdir -p "$package_root" "$deploy_root"
+mkdir -p "$package_root"
+if [[ "$download_only" -eq 0 ]]; then
+    mkdir -p "$deploy_root"
+fi
 log "webdav remote dir: ${WEBDAV_DIR_URL}/"
 if [[ -n "${WEBDAV_PACKAGE_AK:-}" ]]; then
     log "webdav access key: configured"
@@ -615,6 +703,15 @@ fi
 
 mapfile -t remote_files < <(webdav_list_files) || exit 1
 log "remote files count: ${#remote_files[@]}"
+
+if [[ "$download_only" -eq 1 ]]; then
+    log "\nbegin download-only [$(date)]"
+    download_latest_service_packages
+    upgrade_static_units download-only
+    log "\ndownload-only done. [$(date)]"
+    exit "$overall_status"
+fi
+
 log "\nbegin upgrade [$(date)]"
 
 for module_name in "${MODULES[@]}"; do

@@ -54,6 +54,24 @@ cd /opt/deploy/<module>
 bash scripts/health-check.sh --level all
 ```
 
+### 只下载安装包
+
+如果只需要把最新制品预先下载到 `/opt/package`，不执行解压、停服、切换软链接或静态发布，使用：
+
+```bash
+cd /root/code/deployer/operator/upgrade
+./upgrade.sh --download-only
+```
+
+该模式会：
+
+- 对 `upgrade-modules.conf` 中的每个服务模块选择远端最新服务包并下载到 `/opt/package`；
+- 配置了 `FILE_VERIFY` 时同时下载校验文件并完成校验；
+- 按 `static-units.conf` 下载 release manifest 及其引用的静态制品，并执行 manifest 校验；
+- 不执行解压、项目升级钩子、服务启停、健康检查、软链接更新和配置备份。
+
+下载结果同样写入 `/opt/logs/upgrade.log`。该模式与正常升级共用 `/tmp/operator-upgrade.lock`，升级任务运行期间不会并发执行。
+
 如果同一升级任务已经运行，脚本会跳过本轮。可用以下命令判断锁当前是否可获取：
 
 ```bash
@@ -101,5 +119,6 @@ bash scripts/upgrade.sh <prepare|copy-config|post-copy|finalize> <current-dir> <
 
 ```bash
 bash operator/upgrade/tests/test_upgrade_target_config.sh
+bash operator/upgrade/tests/test_download_only.sh
 bash operator/upgrade/tests/test_deploy_static_artifact.sh
 ```
