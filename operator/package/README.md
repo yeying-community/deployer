@@ -86,15 +86,17 @@ tail -n 200 /opt/logs/package.log
 tail -f /opt/logs/package.log
 ```
 
-默认从仓库最大语义版本递增 patch。需要递增 minor 或 major 时传入 `--bump minor` 或 `--bump major`。版本文件变更只存在于 tag 指向的 release commit，不推送到社区 `main`；tag 记录打包时的 `main` 源码提交，制品名和 manifest 使用该 `main` commit 的短哈希。脚本会比较 `origin/main` 与最新 release tag 记录的源码提交：相同则跳过，不创建新 tag、不构建也不上传。需要重新生成已有版本的制品时，显式传入 `--tag REPOSITORY:vVERSION` 可重建该 tag。单个 artifact 可通过 `--unit-version REPOSITORY:UNIT=VERSION` 覆盖版本。
+默认从仓库最大语义版本递增 patch。需要递增 minor 或 major 时传入 `--bump minor` 或 `--bump major`。版本文件变更只存在于 tag 指向的 release commit，不推送到社区 `main`；tag 记录打包时的 `main` 源码提交，制品名和 manifest 使用该 `main` commit 的短哈希。若 `origin/main` 与最新 release tag 记录的源码提交相同，脚本会先检查该 tag 是否已有本地发布清单。已完成发布的版本会跳过，尚未完成的会复用本地清单和制品继续上传。单个 artifact 可通过 `--unit-version REPOSITORY:UNIT=VERSION` 覆盖版本。
 
-tag 创建后若构建、校验或上传失败，重试时复用同一 tag，例如：
+通常重新执行同一命令即可恢复失败的上传：
 
 ```bash
-./compile_packages.sh --publish --tag router:v0.0.163
+./compile_packages.sh --publish
 ```
 
-编译器在临时 detached worktree 和空输出目录中构建，拒绝不干净或无法安全快进的仓库，不会把构建输出写入项目工作区。上传 manifest 前会校验清单和所有 artifact。成功上传表示制品已发布；是否升级由 `upgrade/upgrade.sh` 单独控制。
+发布前脚本会将全部制品和清单保存在 `/opt/package`。只有制品、可选校验文件和清单都上传成功后，才会写入本地 `.published` 完成标记。传输脚本会先比较远端同名文件，内容一致时跳过上传，内容不同或远端无法验证时失败保护版本。此前已经失败的发布若没有保留清单，会按原 tag 重建清单，并复用 `/opt/package` 内仍存在的同名制品。若重试后发现远端同名制品与本地重建内容不同，脚本会停止以避免覆盖已发布文件。
+
+编译器在临时 detached worktree 和空输出目录中构建，拒绝不干净或无法安全快进的仓库，不会把构建输出写入项目工作区。成功上传表示制品已发布；是否升级由 `upgrade/upgrade.sh` 单独控制。
 
 手动传输单个制品时，第二个参数必须只是文件名，不能包含目录：
 
@@ -181,6 +183,7 @@ bash operator/package/tests/test_package_manifest.sh
 bash operator/package/tests/test_package_api_common.sh
 bash operator/package/tests/test_compile_packages_sync.sh
 bash operator/package/tests/test_compile_manifest_filename.sh
+bash operator/package/tests/test_compile_publish_retry.sh
 bash operator/package/tests/test_compile_profile.sh
 bash operator/package/tests/test_auto_package.sh
 bash operator/package/tests/test_auto_package_state.sh

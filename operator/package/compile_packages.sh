@@ -321,6 +321,79 @@ upload_with_retry() {
     return 1
 }
 
+retry_existing_release_upload() {
+    local repository=$1 tag=$2 source_commit=$3
+    local manifest_name manifest package_name marker digest saved_digest
+    local failed=0
+
+    manifest_name=$(release_manifest_filename "$repository" "${tag#v}" "$source_commit")
+    manifest="${package_root}/${manifest_name}"
+    [[ -e "$manifest" || -L "$manifest" ]] || return 2
+    if [[ -L "$manifest" || ! -f "$manifest" ]]; then
+        log "ERROR! retained release manifest is not a regular file: ${manifest}"
+        return 1
+    fi
+    marker="${manifest}.published"
+    if ! "$script_dir/package_manifest.sh" "$manifest" \
+        --repository "$repository" --source-commit "$source_commit" >> "$LOGFILE" 2>&1; then
+        log "ERROR! retained release manifest or packages are invalid: ${manifest}"
+        return 1
+    fi
+    # Bind completion to the manifest, destination, account and sidecar policy.
+    digest=$({ sha256sum "$manifest"; printf '%s\n' "${WEBDAV_PACKAGE_BASE_URL:-}" "${WEBDAV_PACKAGE_AK:-}" "$file_verify"; } | sha256sum | awk '{print $1}') || return 1
+    saved_digest=""
+    if [[ -f "$marker" && ! -L "$marker" ]]; then
+        saved_digest=$(cat "$marker")
+    fi
+    if [[ "$saved_digest" == "$digest" ]]; then
+        log "release already published: ${repository} ${tag}"
+        return 0
+    fi
+
+    log "publishing retained release: ${repository} ${tag}"
+    while IFS= read -r package_name; do
+        if ! upload_with_retry "$package_name"; then
+            failed=1
+            continue
+        fi
+        if verify_algorithm_enabled; then
+            if ! generate_package_verify_file "$package_name" ||
+                ! upload_with_retry "${package_name}.${file_verify}" False; then
+                failed=1
+            fi
+        fi
+    done < <(jq -r '.artifacts[].package' "$manifest")
+    if (( failed == 0 )); then
+        upload_with_retry "$manifest_name" False || failed=1
+    fi
+    if (( failed != 0 )); then
+        log "ERROR! release upload incomplete; rerun --publish to resume: ${repository} ${tag}"
+        notify_upload_failure "$(format_error_notice \
+            "${repository}/${notify_type}" P2 "处理中" \
+            "制品或发布清单上传失败：${manifest_name}" \
+            "新版本发布未完成" "本地制品已保存，可复用同一版本继续上传" \
+            "检查传输日志，恢复网络或凭据后重新执行 compile_packages.sh --publish")"
+        return 1
+    fi
+    local marker_tmp
+    marker_tmp=$(mktemp "${marker}.XXXXXX") || return 1
+    if ! printf '%s\n' "$digest" > "$marker_tmp" || ! mv -f "$marker_tmp" "$marker"; then
+        rm -f "$marker_tmp"
+        return 1
+    fi
+    log "release publication completed: ${repository} ${tag}"
+}
+
+# Finish retained releases before selecting a new tag, even if main advanced.
+resume_repository_uploads() {
+    local repository=$1 release_state tag source_commit resume_status=0
+    release_state=$(latest_release_source "${code_root}/${repository}" || true)
+    [[ -n "$release_state" ]] || return 0
+    read -r tag source_commit <<< "$release_state"
+    retry_existing_release_upload "$repository" "$tag" "$source_commit" || resume_status=$?
+    [[ "$resume_status" -eq 0 || "$resume_status" -eq 2 ]]
+}
+
 verify_algorithm_enabled() {
     case "$file_verify" in
         sha256sum|md5sum)
@@ -776,6 +849,11 @@ for module_name in "${MODULES[@]}"; do
         continue
     fi
 
+    if ! resume_repository_uploads "$module_name"; then
+        overall_status=1
+        continue
+    fi
+
     selected_tag=""
     for tag_override in "${release_tags[@]}"; do
         [[ "${tag_override%%:*}" == "$module_name" ]] && selected_tag="${tag_override#*:}"
@@ -786,12 +864,25 @@ for module_name in "${MODULES[@]}"; do
         if [[ -n "$release_state" ]]; then
             read -r previous_release_tag previous_release_source <<< "$release_state"
             if [[ "$previous_release_source" == "$current_source" ]]; then
-                log "skip ${module_name}: origin/main ${current_source:0:7} already has published release ${previous_release_tag}"
-                if [[ -n "$success_state_dir" ]] && ! write_auto_success_state "$success_state_dir" "$module_name" "$current_source"; then
-                    log "ERROR! unable to update automatic release checkpoint for skipped ${module_name}"
+                log "source unchanged for ${module_name}: origin/main ${current_source:0:7}, release tag ${previous_release_tag}"
+                resume_status=0
+                retry_existing_release_upload "$module_name" "$previous_release_tag" "$current_source" || resume_status=$?
+                if [[ "$resume_status" -eq 1 ]]; then
                     overall_status=1
+                elif [[ "$resume_status" -eq 0 && -n "$success_state_dir" ]]; then
+                    if ! write_auto_success_state "$success_state_dir" "$module_name" "$current_source"; then
+                        log "ERROR! unable to update automatic release checkpoint for ${module_name}"
+                        overall_status=1
+                    fi
+                elif [[ "$resume_status" -eq 2 ]]; then
+                    log "WARN! no retained manifest for ${module_name} ${previous_release_tag}; rebuilding the same tag and preserving any existing package bytes"
+                    selected_tag="$previous_release_tag"
+                else
+                    continue
                 fi
-                continue
+                if [[ "$resume_status" -ne 2 ]]; then
+                    continue
+                fi
             fi
         fi
     fi
@@ -852,6 +943,18 @@ for module_name in "${MODULES[@]}"; do
         continue
     fi
 
+    resume_status=0
+    retry_existing_release_upload "$module_name" "$latest_tag" "$source_commit" || resume_status=$?
+    if [[ "$resume_status" -ne 2 ]]; then
+        if [[ "$resume_status" -ne 0 ]]; then
+            overall_status=1
+        elif [[ -n "$success_state_dir" ]] && ! write_auto_success_state "$success_state_dir" "$module_name" "$source_commit"; then
+            log "ERROR! unable to update automatic release checkpoint for ${module_name}"
+            overall_status=1
+        fi
+        continue
+    fi
+
     active_build_repo="$module_dir"
     active_build_workspace=$(mktemp -d "${TMPDIR:-/tmp}/compile-packages-${module_name}.XXXXXX")
     build_checkout="${active_build_workspace}/source"
@@ -896,6 +999,51 @@ for module_name in "${MODULES[@]}"; do
             "项目 package.sh 尚未迁移到 release-manifest.json 契约" \
             "按 specification/PACKAGING.md 生成清单后重新发布"
         overall_status=1
+        continue
+    fi
+
+    module_publish_status=0
+    # Earlier releases copied archives into /opt/package before uploading but
+    # kept their manifest in a temporary build directory. Reuse any retained
+    # same-name archive and bind the regenerated manifest to those exact bytes.
+    if jq -e '.artifacts | type == "array" and length > 0' "$manifest_file" >/dev/null 2>&1; then
+        while IFS= read -r retained_package; do
+            [[ "$retained_package" =~ ^[a-z0-9]+(-[a-z0-9]+)*-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-[0-9A-Za-z]{7}\.(tar\.gz|zip)$ ]] || {
+                log "ERROR! package name is unsafe in generated manifest: ${retained_package}"
+                overall_status=1
+                module_publish_status=1
+                break
+            }
+            retained_file="${package_root}/${retained_package}"
+            [[ -e "$retained_file" || -L "$retained_file" ]] || continue
+            if [[ -L "$retained_file" || ! -f "$retained_file" ]]; then
+                log "ERROR! retained package is not a regular file: ${retained_file}"
+                overall_status=1
+                module_publish_status=1
+                break
+            fi
+            retained_hash=$(sha256sum "$retained_file" | awk '{print $1}')
+            cp "$retained_file" "${build_output}/${retained_package}"
+            manifest_tmp=$(mktemp "${build_output}/.release-manifest.XXXXXX")
+            if ! jq --arg package "$retained_package" --arg sha "$retained_hash" \
+                '(.artifacts[] | select(.package == $package) | .sha256) = $sha' \
+                "$manifest_file" > "$manifest_tmp"; then
+                rm -f "$manifest_tmp"
+                log "ERROR! could not update retained package checksum in release manifest: ${retained_package}"
+                overall_status=1
+                module_publish_status=1
+                break
+            fi
+            mv -f "$manifest_tmp" "$manifest_file"
+            log "reusing retained package bytes for ${module_name}: ${retained_package}"
+        done < <(jq -r '.artifacts[].package' "$manifest_file")
+    else
+        log "ERROR! generated release manifest has no artifact list: ${manifest_file}"
+        overall_status=1
+        module_publish_status=1
+    fi
+
+    if [[ "${module_publish_status:-0}" -ne 0 ]]; then
         continue
     fi
 
@@ -960,7 +1108,6 @@ for module_name in "${MODULES[@]}"; do
         log "release notes generated for ${module_name}"
     fi
 
-    module_publish_status=0
     for package_filename in "${package_names[@]}"; do
         package_file="${build_output}/${package_filename}"
         if [[ ! -f "$package_file" ]]; then
@@ -972,7 +1119,7 @@ for module_name in "${MODULES[@]}"; do
 
         package_hash_after=$(sha256sum "$package_file" | awk '{print $1}')
         local_package_file="${package_root}/${package_filename}"
-        if [[ -e "$local_package_file" ]]; then
+        if [[ -e "$local_package_file" || -L "$local_package_file" ]]; then
             if [[ ! -f "$local_package_file" || -L "$local_package_file" ]]; then
                 log "ERROR! refusing to replace a non-regular package path: ${local_package_file}"
                 overall_status=1
@@ -993,47 +1140,12 @@ for module_name in "${MODULES[@]}"; do
 
         log "package ready in ${package_root}: ${package_filename}"
 
-        if verify_algorithm_enabled; then
-            generate_package_verify_file "$package_filename"
-        fi
-
-        if ! upload_with_retry "$package_filename"; then
-            log "ERROR! upload still failed after 3 retries: ${package_filename}"
-            notify_upload_failure "$(format_error_notice \
-                "${module_name}/${notify_type}" \
-                "P2" \
-                "处理中" \
-                "产物上传连续 3 次失败：${package_filename}" \
-                "新版本产物未能同步到制品仓库" \
-                "构建已完成，故障出现在上传阶段" \
-                "检查网络、WebDAV 配置和传输脚本后重试上传")"
-            overall_status=1
-            module_publish_status=1
-            continue
-        fi
-
-        if verify_algorithm_enabled; then
-            if ! upload_with_retry "${package_filename}.${file_verify}" "False"; then
-                log "ERROR! upload still failed after 3 retries: ${package_filename}.${file_verify}"
-                notify_upload_failure "$(format_error_notice \
-                    "${module_name}/${notify_type}" \
-                    "P2" \
-                    "处理中" \
-                    "校验文件上传连续 3 次失败：${package_filename}.${file_verify}" \
-                    "新版本产物校验文件未能同步到制品仓库" \
-                    "构建已完成，故障出现在校验文件上传阶段" \
-                    "检查网络、WebDAV 配置和传输脚本后重试上传")"
-                overall_status=1
-                module_publish_status=1
-                continue
-            fi
-        fi
     done
 
     if [[ "$module_publish_status" -eq 0 ]]; then
         manifest_filename=$(release_manifest_filename "$module_name" "$release_version" "$source_commit")
         manifest_destination="${package_root}/${manifest_filename}"
-        if [[ -e "$manifest_destination" ]]; then
+        if [[ -e "$manifest_destination" || -L "$manifest_destination" ]]; then
             if [[ ! -f "$manifest_destination" || -L "$manifest_destination" ]] || ! cmp -s "$manifest_file" "$manifest_destination"; then
                 log "ERROR! refusing to overwrite immutable release manifest: ${manifest_filename}"
                 overall_status=1
@@ -1042,8 +1154,7 @@ for module_name in "${MODULES[@]}"; do
         else
             cp "$manifest_file" "$manifest_destination"
         fi
-        if ! upload_with_retry "$manifest_filename" "False"; then
-            log "ERROR! failed to upload release manifest for ${module_name}"
+        if ! retry_existing_release_upload "$module_name" "$latest_tag" "$source_commit"; then
             overall_status=1
         elif [[ -n "$success_state_dir" ]]; then
             if write_auto_success_state "$success_state_dir" "$module_name" "$source_commit"; then

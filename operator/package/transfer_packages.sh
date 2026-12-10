@@ -101,6 +101,33 @@ ensure_remote_dir_recursive() {
     return 0
 }
 
+# Return 2 only when the remote file is absent and can be created.
+check_existing_upload() {
+    local existing_file existing_status
+    existing_file=$(mktemp "/tmp/existing-upload.XXXXXX") || return 4
+    existing_status=$(curl -sS -o "$existing_file" -w "%{http_code}" \
+        "${AUTH_ARGS[@]}" "$remote_file_url") || existing_status=000
+    case "$existing_status" in
+        200)
+            if cmp -s "$local_file" "$existing_file"; then
+                rm -f "$existing_file"
+                log "upload already present with matching content: ${filename}"
+                return 0
+            fi
+            log "ERROR! remote file exists with different content: ${filename}"
+            ;;
+        404)
+            rm -f "$existing_file"
+            return 2
+            ;;
+        *)
+            log "ERROR! unable to check remote file (HTTP ${existing_status}): ${filename}"
+            ;;
+    esac
+    rm -f "$existing_file"
+    return 4
+}
+
 if [[ $# -eq 1 ]]; then
     arg1=$(trim "$1")
     if [[ "$arg1" == "-h" || "$arg1" == "--help" ]]; then
@@ -147,10 +174,18 @@ case "$operation" in
             exit 4
         fi
 
+        existing_result=0
+        check_existing_upload || existing_result=$?
+        case "$existing_result" in
+            0) exit 0 ;;
+            2) ;;
+            *) exit 4 ;;
+        esac
+
         log "upload file: ${local_file} -> ${remote_file_url}"
         upload_body_file=$(mktemp "/tmp/upload_${filename//[^A-Za-z0-9._-]/_}.XXXXXX")
         upload_status=$(curl -sS -o "$upload_body_file" -w "%{http_code}" \
-            -X PUT "${AUTH_ARGS[@]}" --data-binary @"$local_file" "$remote_file_url")
+            -X PUT "${AUTH_ARGS[@]}" --data-binary @"$local_file" "$remote_file_url") || upload_status=000
 
         case "$upload_status" in
             200|201|204)
@@ -174,8 +209,7 @@ case "$operation" in
                 ;;
             412)
                 rm -f "$upload_body_file"
-                log "ERROR! target file already exists: ${remote_file_url}"
-                exit 4
+                check_existing_upload || exit 4
                 ;;
             *)
                 if [[ -s "$upload_body_file" ]]; then
