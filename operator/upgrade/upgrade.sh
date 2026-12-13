@@ -701,7 +701,14 @@ if ! [[ "$RETRY_TIMES" =~ ^[0-9]+$ ]]; then
     exit 1
 fi
 
-mapfile -t remote_files < <(webdav_list_files) || exit 1
+if ! remote_listing=$(webdav_list_files); then
+    log "ERROR! failed to retrieve remote package list, upgrade aborted"
+    exit 1
+fi
+remote_files=()
+if [[ -n "$remote_listing" ]]; then
+    mapfile -t remote_files <<< "$remote_listing"
+fi
 log "remote files count: ${#remote_files[@]}"
 
 if [[ "$download_only" -eq 1 ]]; then
