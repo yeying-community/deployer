@@ -153,7 +153,10 @@ webdav_ensure_remote_dir() {
 webdav_list_files() {
     local response status body
 
-    response=$(curl -sS -X PROPFIND -H "Depth: 1" "${AUTH_ARGS[@]}" "${WEBDAV_DIR_URL}/" -w "\n%{http_code}")
+    if ! response=$(curl -sS -X PROPFIND -H "Depth: 1" "${AUTH_ARGS[@]}" "${WEBDAV_DIR_URL}/" -w "\n%{http_code}"); then
+        log_err "ERROR! failed to request remote directory (${WEBDAV_DIR_URL}/)"
+        return 1
+    fi
     status="${response##*$'\n'}"
     body="${response%$'\n'*}"
 
@@ -182,12 +185,18 @@ import xml.etree.ElementTree as ET
 
 data = sys.stdin.read()
 if not data.strip():
-    sys.exit(0)
+    print("ERROR! empty WebDAV PROPFIND response", file=sys.stderr)
+    sys.exit(1)
 
 try:
     root = ET.fromstring(data)
-except Exception:
-    sys.exit(0)
+except ET.ParseError as error:
+    print(f"ERROR! invalid WebDAV PROPFIND XML: {error}", file=sys.stderr)
+    sys.exit(1)
+
+if root.tag != "{DAV:}multistatus":
+    print("ERROR! WebDAV PROPFIND response is missing DAV multistatus", file=sys.stderr)
+    sys.exit(1)
 
 seen = set()
 

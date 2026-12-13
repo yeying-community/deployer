@@ -13,6 +13,7 @@
 
 4. 配置.env的APP_KEY（可以使用`scripts/generate_key.sh 32`生成）并上前缀`base64:`, 比如
 APP_KEY=base64:Mmyc25PCqMM35TUqz9YFOnGdt7n7LlKUeAwV9qwZdoU=
+（`generate_key.sh 32` 生成 32 字节随机数据的 base64 编码，脚本只输出密钥本身，可直接用 `$(...)` 捕获）
 
 5. 启动bookstack容器服务，执行命令：docker compose up -d
 
