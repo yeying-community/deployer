@@ -315,7 +315,11 @@ upload_with_retry() {
             return 0
         fi
         log "upload failed on attempt ${attempt}/3: ${filename}"
-        sleep 2
+        if [[ "$attempt" -lt 3 ]]; then
+            local delay=$((5 * (2 ** (attempt - 1))))
+            log "retrying ${filename} after ${delay}s backoff"
+            sleep "$delay"
+        fi
     done
 
     return 1
