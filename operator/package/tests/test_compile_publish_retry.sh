@@ -6,7 +6,7 @@ tmp_dir=$(mktemp -d "${TMPDIR:-/tmp}/test-publish-retry.XXXXXX")
 trap 'rm -rf "$tmp_dir"' EXIT
 export RETRY_TEST_ROOT="$tmp_dir"
 mkdir -p "$tmp_dir/operator/package" "$tmp_dir/operator/common" "$tmp_dir/bin" "$tmp_dir/packages" "$tmp_dir/remote" "$tmp_dir/code"
-cp "$script_dir/compile_packages.sh" "$script_dir/package_manifest.sh" "$tmp_dir/operator/package/"
+cp "$script_dir/compile_packages.sh" "$script_dir/package_manifest.sh" "$script_dir/package_lock.sh" "$tmp_dir/operator/package/"
 cp "$script_dir/../common/common.sh" "$tmp_dir/operator/common/"
 python3 - "$tmp_dir" <<'PY'
 from pathlib import Path

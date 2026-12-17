@@ -8,6 +8,9 @@ trap 'rm -rf "$tmp_dir"' EXIT
 mkdir -p "$tmp_dir/bin" "$tmp_dir/code" "$tmp_dir/state"
 cat > "$tmp_dir/bin/flock" <<'STUB'
 #!/usr/bin/env bash
+if [[ -n "${AUTO_PACKAGE_TEST_BUSY_REPOSITORY:-}" && "${PACKAGE_LOCK_REPOSITORY:-}" == "$AUTO_PACKAGE_TEST_BUSY_REPOSITORY" ]]; then
+    exit 1
+fi
 exit 0
 STUB
 chmod +x "$tmp_dir/bin/flock"
@@ -77,6 +80,7 @@ run_auto() {
     AUTO_PACKAGE_LOCK_FILE="$tmp_dir/auto.lock" \
     AUTO_PACKAGE_LOG_FILE="$tmp_dir/auto.log" \
     AUTO_PACKAGE_TEST_CALLS="$tmp_dir/calls.log" \
+    AUTO_PACKAGE_TEST_BUSY_REPOSITORY="${AUTO_PACKAGE_TEST_BUSY_REPOSITORY:-}" \
         bash "$script_dir/auto_package.sh" "$@"
 }
 
@@ -107,6 +111,11 @@ printf 'homepage docs\n' >> "$tmp_dir/code/homepage/README.md"
 git -C "$tmp_dir/code/homepage" commit -am docs-only >/dev/null
 publish_repository_refs homepage
 router_before_check=$(cat "$tmp_dir/state/router.source")
+AUTO_PACKAGE_TEST_BUSY_REPOSITORY=router run_auto > "$tmp_dir/busy.log"
+[[ "$(cat "$tmp_dir/state/router.source")" == "$router_before_check" ]]
+[[ ! -e "$tmp_dir/calls.log" ]]
+grep -q 'package task is already running for router, skip this repository' "$tmp_dir/busy.log"
+grep -q 'no configured package inputs changed for homepage' "$tmp_dir/busy.log"
 run_auto --check
 [[ ! -e "$tmp_dir/calls.log" ]]
 [[ "$(cat "$tmp_dir/state/router.source")" == "$router_before_check" ]]
