@@ -1,6 +1,6 @@
 # Weaviate
 
-本目录通过 Docker Compose 在目标机运行 Weaviate。Compose 文件固定使用 Weaviate `1.32.5`，默认只向本机发布 HTTP `8080` 与 gRPC `50051`，Knowledge 可通过 `127.0.0.1` 访问。匿名访问仅在本机开放，避免把无鉴权的 Weaviate API 暴露到公网。
+本目录通过 Docker Compose 在目标机运行 Weaviate。Compose 文件固定使用 Weaviate `1.32.5`，默认只向本机发布 HTTP `18083` 与 gRPC `50051`。HTTP 宿主机端口 `18083` 映射到容器内部 `8080`，Knowledge 可通过 `127.0.0.1:18083` 访问。匿名访问仅在本机开放，避免把无鉴权的 Weaviate API 暴露到公网。
 
 ## 首次启动
 
@@ -30,9 +30,9 @@ Compose 的健康检查请求 Weaviate readiness 接口。也可以从目标机�
 
 ```bash
 docker compose ps
-curl --fail http://127.0.0.1:8080/v1/.well-known/ready
-curl --fail http://127.0.0.1:8080/v1/meta
-curl --fail http://127.0.0.1:8080/v1/nodes
+curl --fail http://127.0.0.1:18083/v1/.well-known/ready
+curl --fail http://127.0.0.1:18083/v1/meta
+curl --fail http://127.0.0.1:18083/v1/nodes
 docker compose logs --tail=100 weaviate
 ```
 
@@ -63,9 +63,9 @@ Weaviate 启动和健康检查通过后，再在 Knowledge 的生产配置中设
 
 ```dotenv
 VECTOR_STORE_MODE=weaviate
-WEAVIATE_URL=http://127.0.0.1:8080
+WEAVIATE_URL=http://127.0.0.1:18083
 WEAVIATE_HOST=127.0.0.1
-WEAVIATE_PORT=8080
+WEAVIATE_PORT=18083
 WEAVIATE_GRPC_PORT=50051
 WEAVIATE_API_KEY=
 ```
