@@ -20,7 +20,7 @@ cp .env.template .env
 chmod 600 .env
 ```
 
-`upgrade-modules.conf` 是已有服务的升级名单，只能填写已经部署且允许参与本轮升级检查的模块。纯静态升级可以不创建该文件，但 `static-units.conf` 必须至少有一条有效站点配置。配置了服务名单时，`upgrade.sh` 仍会检查名单中的每个服务。
+`upgrade-modules.conf` 是允许参与本轮部署检查的服务名单。服务已经部署时按版本升级处理；服务目录不存在时，直接从终端运行 `upgrade.sh` 会先询问是否执行首次部署。非交互任务会安全跳过首次部署并返回失败状态，避免在没有人工确认的情况下解压或启动新服务。纯静态升级可以不创建该文件，但 `static-units.conf` 必须至少有一条有效站点配置。配置了服务名单时，`upgrade.sh` 仍会检查名单中的每个服务。
 
 `static-units.conf` 每行使用 `repository unit_id site_id health_base_url` 格式。`unit_id` 必须以 `-web` 结尾，`site_id` 保持 Nginx 实际站点 ID。只有在 vhost 已指向 `/opt/deploy/static/<site_id>/current` 且健康 URL 能从该节点访问后，才启用对应行。
 
@@ -32,7 +32,7 @@ chmod 600 .env
 - `FILE_VERIFY`：可选 `sha256sum` 或 `md5sum`；为空时不使用 sidecar 校验文件。
 - `NOTIFY_DINGDING`、`NOTIFY_FEISHU`、`NOTIFY_SAME_VERSION`：通知开关。
 
-升级节点必须能访问 WebDAV，并能读写 `/opt/package`、`/opt/deploy`、`/opt/logs` 及服务启停所需资源。目标模块必须已部署；本入口不负责首次安装。
+升级节点必须能访问 WebDAV，并能读写 `/opt/package`、`/opt/deploy`、`/opt/logs` 及服务启停所需资源。首次部署确认后，脚本会解压目标版本，跳过依赖旧版本目录的升级钩子，尝试执行 `scripts/starter.sh start`，并在启动或健康检查失败时保留目标目录和活动软链接，方便操作者补充配置后运行 `scripts/starter.sh start`。首次部署仍然需要操作者准备数据库、外部服务和生产配置。
 
 部署仓库时，`operator/package/transfer_packages.sh` 和 `operator/package/package_manifest.sh` 必须与本目录一同存在。升级脚本会把本机 `upgrade/.env` 路径传给共享传输脚本，因此升级节点无需另配打包目录的凭据文件。
 
@@ -99,7 +99,7 @@ bash scripts/upgrade.sh <prepare|copy-config|post-copy|finalize> <current-dir> <
 
 正常情况下每个阶段返回 `0`。只有 `prepare` 可以返回 `10`，表示本次只执行项目定制动作，跳过通用的停止服务、配置迁移、启动服务和健康检查；之后仍会调用 `post-copy`、`finalize`，并更新模块软链接。其他非零退出码都会使该模块升级失败。
 
-通用服务流程依次为：下载并校验制品、解压到 `/opt/deploy/<module>-service-v...`、执行 `prepare`、优雅停止旧服务并确认进程退出、执行 `copy-config`、执行 `post-copy`、启动新服务、执行 `health-check.sh --level all`（如果目标包提供）、执行 `finalize`、更新 `/opt/deploy/<module>` 软链接，最后尝试备份和上传配置。
+通用服务流程依次为：下载并校验制品、解压到 `/opt/deploy/<module>-service-v...`、执行 `prepare`、优雅停止旧服务并确认进程退出、执行 `copy-config`、执行 `post-copy`、启动新服务、执行 `health-check.sh --level all`（如果目标包提供）、执行 `finalize`、更新 `/opt/deploy/<module>` 软链接，最后尝试备份和上传配置。首次部署没有旧版本目录，因此会跳过四个升级钩子和停止旧服务，显式调用 `scripts/starter.sh start`，在启动失败时保留已解压目录并更新活动软链接。
 
 当前项目定制行为如下：
 
