@@ -99,6 +99,29 @@ usage() {
     log "Read modules from ${config_file}, compare remote/latest and local/current, then upgrade when needed."
 }
 
+confirm_first_install() {
+    local module_name=$1
+    local target_version=$2
+    local answer
+
+    if [[ ! -t 0 || ! -t 1 ]]; then
+        log "ERROR! first deployment of ${module_name} requires an interactive terminal"
+        return 1
+    fi
+
+    printf '首次部署确认：模块 [%s] 当前没有已部署版本，将解压 v%s 并尝试启动。启动或健康检查可能失败，已解压目录和活动链接会保留，方便修改配置后继续。继续？[y/N] ' \
+        "$module_name" "$target_version" >&2
+    IFS= read -r answer
+    case "${answer,,}" in
+        y|yes)
+            return 0
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
 if [[ -z "${notify_from}" ]]; then
     notify_from=$(hostname)
 fi
@@ -774,25 +797,27 @@ for module_name in "${MODULES[@]}"; do
     log "target version: ${target_version}"
 
     current_version=""
+    current_dir=""
+    first_install=0
     if find_current_version_from_deploy_dirs "$module_name"; then
         current_version="$SELECTED_VERSION"
         current_dir="${deploy_root}/${SELECTED_NAME}"
         log "current version: ${current_version}"
+        if [[ -f "${current_dir}/.first-install-pending" && "${SELECTED_NAME}" == "$target_dir_name" ]]; then
+            first_install=1
+            log "retrying previously confirmed first deployment for ${module_name}: ${current_version}"
+        fi
     else
-        log "ERROR! current version directory not found in ${deploy_root} for ${module_name}"
-        notify_alert "$(format_error_notice \
-            "${module_name}/${notify_type}" \
-            "P2" \
-            "处理中" \
-            "本地当前版本目录不存在：${deploy_root}" \
-            "无法识别 ${module_name} 当前运行版本" \
-            "部署目录缺失或目录命名不符合约定" \
-            "检查部署目录结构后重新执行升级")"
-        overall_status=1
-        continue
+        if ! confirm_first_install "$module_name" "$target_version"; then
+            log "first deployment skipped for ${module_name}"
+            overall_status=1
+            continue
+        fi
+        first_install=1
+        log "first deployment confirmed for ${module_name}"
     fi
 
-    if ! version_gt "$target_version" "$current_version"; then
+    if [[ "$first_install" -eq 0 ]] && ! version_gt "$target_version" "$current_version"; then
         log "no upgrade needed for ${module_name}, current version ${current_version} is up to date"
         if notify_same_version_enabled; then
             notify_info "$(format_release_notice \
@@ -885,7 +910,7 @@ for module_name in "${MODULES[@]}"; do
     log "package extracted to ${EXTRACTED_DIR}"
 
     upgrade_script="${EXTRACTED_DIR}/scripts/upgrade.sh"
-    if [[ ! -f "$upgrade_script" ]]; then
+    if [[ ! -f "$upgrade_script" && "$first_install" -eq 0 ]]; then
         log "ERROR! upgrade script is missing: ${upgrade_script}"
         notify_alert "$(format_error_notice \
             "${module_name}/${notify_type}" \
@@ -906,98 +931,115 @@ for module_name in "${MODULES[@]}"; do
     }
 
     service_upgrade_enabled=1
-    if run_project_upgrade_hook prepare; then
-        :
+    if [[ "$first_install" -eq 1 ]]; then
+        log "first deployment: skip project upgrade hooks because no current release exists"
     else
-        upgrade_script_status=$?
-        if [[ "$upgrade_script_status" -eq 10 ]]; then
-            service_upgrade_enabled=0
-            log "project upgrade script selected custom-only mode for ${module_name}"
-        else
-            log "ERROR! project upgrade prepare hook failed for ${module_name}"
-            notify_alert "$(format_error_notice \
-                "${module_name}/${notify_type}" \
-                "P1" \
-                "处理中" \
-                "项目升级脚本 prepare 阶段执行失败" \
-                "${module_name} 未完成从 v${current_version} 到 v${target_version} 的升级" \
-                "升级前定制步骤失败" \
-                "检查项目 scripts/upgrade.sh 日志并重新执行升级")"
-            overall_status=1
-            continue
-        fi
-    fi
-
-    if [[ "$service_upgrade_enabled" -eq 1 ]]; then
-        [[ -f "${current_dir}/scripts/starter.sh" ]] || {
-            log "ERROR! missing script: ${current_dir}/scripts/starter.sh"
-            overall_status=1
-            continue
-        }
-        [[ -f "${EXTRACTED_DIR}/scripts/starter.sh" ]] || {
-            log "ERROR! missing script: ${EXTRACTED_DIR}/scripts/starter.sh"
-            overall_status=1
-            continue
-        }
-        log "stop current ${module_name}: cd ${current_dir} && scripts/starter.sh stop"
-        if ! (cd "$current_dir" && bash scripts/starter.sh stop 200>&- >> "$LOGFILE" 2>&1); then
-            log "ERROR! failed to stop current ${module_name} service"
-            overall_status=1
-            continue
-        fi
-
-        if run_project_upgrade_hook copy-config; then
+        if run_project_upgrade_hook prepare; then
             :
         else
             upgrade_script_status=$?
-            log "ERROR! project upgrade copy-config hook failed for ${module_name}"
+            if [[ "$upgrade_script_status" -eq 10 ]]; then
+                service_upgrade_enabled=0
+                log "project upgrade script selected custom-only mode for ${module_name}"
+            else
+                log "ERROR! project upgrade prepare hook failed for ${module_name}"
+                notify_alert "$(format_error_notice \
+                    "${module_name}/${notify_type}" \
+                    "P1" \
+                    "处理中" \
+                    "项目升级脚本 prepare 阶段执行失败" \
+                    "${module_name} 未完成从 v${current_version} 到 v${target_version} 的升级" \
+                    "升级前定制步骤失败" \
+                    "检查项目 scripts/upgrade.sh 日志并重新执行升级")"
+                overall_status=1
+                continue
+            fi
+        fi
+    fi
+
+    if [[ "$service_upgrade_enabled" -eq 1 ]]; then
+        if [[ "$first_install" -eq 0 && ! -f "${current_dir}/scripts/starter.sh" ]]; then
+            log "ERROR! missing script: ${current_dir}/scripts/starter.sh"
+            overall_status=1
+            continue
+        fi
+        if [[ ! -f "${EXTRACTED_DIR}/scripts/starter.sh" ]]; then
+            log "ERROR! missing script: ${EXTRACTED_DIR}/scripts/starter.sh"
+            overall_status=1
+            continue
+        fi
+        if [[ "$first_install" -eq 0 ]]; then
+            log "stop current ${module_name}: cd ${current_dir} && scripts/starter.sh stop"
+            if ! (cd "$current_dir" && bash scripts/starter.sh stop 200>&- >> "$LOGFILE" 2>&1); then
+                log "ERROR! failed to stop current ${module_name} service"
+                overall_status=1
+                continue
+            fi
+        fi
+
+        if [[ "$first_install" -eq 0 ]]; then
+            if run_project_upgrade_hook copy-config; then
+                :
+            else
+                upgrade_script_status=$?
+                log "ERROR! project upgrade copy-config hook failed for ${module_name}"
+                notify_alert "$(format_error_notice \
+                    "${module_name}/${notify_type}" \
+                    "P1" \
+                    "处理中" \
+                    "项目升级脚本 copy-config 阶段执行失败" \
+                    "${module_name} 未完成从 v${current_version} 到 v${target_version} 的升级" \
+                    "配置迁移失败，退出码 ${upgrade_script_status}" \
+                    "检查项目 scripts/upgrade.sh 日志并重新执行升级")"
+                overall_status=1
+                continue
+            fi
+        fi
+    fi
+
+    if [[ "$first_install" -eq 0 ]]; then
+        if run_project_upgrade_hook post-copy; then
+            :
+        else
+            upgrade_script_status=$?
+            log "ERROR! project upgrade post-copy hook failed for ${module_name}"
             notify_alert "$(format_error_notice \
                 "${module_name}/${notify_type}" \
                 "P1" \
                 "处理中" \
-                "项目升级脚本 copy-config 阶段执行失败" \
+                "项目升级脚本 post-copy 阶段执行失败" \
                 "${module_name} 未完成从 v${current_version} 到 v${target_version} 的升级" \
-                "配置迁移失败，退出码 ${upgrade_script_status}" \
+                "升级后定制步骤失败，退出码 ${upgrade_script_status}" \
                 "检查项目 scripts/upgrade.sh 日志并重新执行升级")"
             overall_status=1
             continue
         fi
     fi
 
-    if run_project_upgrade_hook post-copy; then
-        :
-    else
-        upgrade_script_status=$?
-        log "ERROR! project upgrade post-copy hook failed for ${module_name}"
-        notify_alert "$(format_error_notice \
-            "${module_name}/${notify_type}" \
-            "P1" \
-            "处理中" \
-            "项目升级脚本 post-copy 阶段执行失败" \
-            "${module_name} 未完成从 v${current_version} 到 v${target_version} 的升级" \
-            "升级后定制步骤失败，退出码 ${upgrade_script_status}" \
-            "检查项目 scripts/upgrade.sh 日志并重新执行升级")"
-        overall_status=1
-        continue
-    fi
-
+    start_status=0
+    health_check_status=0
+    first_install_needs_attention=0
     if [[ "$service_upgrade_enabled" -eq 1 ]]; then
-        log "start target ${module_name}: cd ${EXTRACTED_DIR} && scripts/starter.sh"
+        log "start target ${module_name}: cd ${EXTRACTED_DIR} && scripts/starter.sh start"
         # Keep stdin attached to the caller so project starters can securely
         # request interactive input (for example, node's secrets password).
         # tee mirrors output to the terminal and the upgrade log, while
         # closing fd 200 prevents the service from inheriting the upgrade lock.
-        if (cd "$EXTRACTED_DIR" && bash scripts/starter.sh 200>&-) 2>&1 | tee -a "$LOGFILE"; then
+        if (cd "$EXTRACTED_DIR" && bash scripts/starter.sh start 200>&-) 2>&1 | tee -a "$LOGFILE"; then
             :
         else
             start_status=$?
-            log "ERROR! failed to start target ${module_name} service with exit code ${start_status}"
-            overall_status=1
-            continue
+            if [[ "$first_install" -eq 1 ]]; then
+                log "WARN! first deployment start failed for ${module_name} with exit code ${start_status}; keeping the extracted release for configuration repair"
+                first_install_needs_attention=1
+            else
+                log "ERROR! failed to start target ${module_name} service with exit code ${start_status}"
+                overall_status=1
+                continue
+            fi
         fi
 
-        if [[ -f "${EXTRACTED_DIR}/scripts/health-check.sh" ]]; then
-            health_check_status=0
+        if [[ "$start_status" -eq 0 && -f "${EXTRACTED_DIR}/scripts/health-check.sh" ]]; then
             max_health_check_attempts=$((RETRY_TIMES + 1))
 
             for ((attempt = 1; attempt <= max_health_check_attempts; attempt++)); do
@@ -1026,23 +1068,37 @@ for module_name in "${MODULES[@]}"; do
             done
 
             if [[ $health_check_status -ne 0 ]]; then
-                log "ERROR! ${module_name} health check failed after ${max_health_check_attempts} attempt(s)"
-                overall_status=1
-                continue
+                if [[ "$first_install" -eq 1 ]]; then
+                    log "WARN! first deployment health check failed for ${module_name}; keeping the extracted release for configuration repair"
+                    overall_status=1
+                    first_install_needs_attention=1
+                else
+                    log "ERROR! ${module_name} health check failed after ${max_health_check_attempts} attempt(s)"
+                    overall_status=1
+                    continue
+                fi
+            else
+                log "${module_name} health check passed"
             fi
-
-            log "${module_name} health check passed"
-        else
+        elif [[ "$start_status" -eq 0 ]]; then
             log "WARN! skip ${module_name} health check, script is missing: ${EXTRACTED_DIR}/scripts/health-check.sh"
+        else
+            overall_status=1
         fi
     fi
 
-    if run_project_upgrade_hook finalize; then
-        :
-    else
-        log "ERROR! project upgrade finalize hook failed for ${module_name}"
-        overall_status=1
-        continue
+    if [[ "$first_install" -eq 0 ]]; then
+        if run_project_upgrade_hook finalize; then
+            :
+        else
+            log "ERROR! project upgrade finalize hook failed for ${module_name}"
+            overall_status=1
+            continue
+        fi
+    fi
+
+    if [[ "$first_install" -eq 1 ]]; then
+        : > "${EXTRACTED_DIR}/.first-install-pending"
     fi
 
     if ! update_active_module_symlink "$module_name" "$EXTRACTED_DIR"; then
@@ -1059,13 +1115,36 @@ for module_name in "${MODULES[@]}"; do
         continue
     fi
 
-    log "upgrade finished for ${module_name}: ${current_version} -> ${target_version}"
-    log "active symlink updated: ${deploy_root}/${module_name} -> $(basename "$EXTRACTED_DIR")"
+    if [[ "$first_install" -eq 1 ]]; then
+        if [[ "$first_install_needs_attention" -eq 0 ]]; then
+            rm -f "${EXTRACTED_DIR}/.first-install-pending"
+        fi
+        log "first deployment installed for ${module_name}: ${target_version}"
+        if [[ "$first_install_needs_attention" -eq 1 ]]; then
+            log "active symlink updated: ${deploy_root}/${module_name} -> $(basename "$EXTRACTED_DIR"); update configuration and rerun upgrade.sh or scripts/starter.sh start when ready"
+        else
+            log "active symlink updated: ${deploy_root}/${module_name} -> $(basename "$EXTRACTED_DIR")"
+        fi
+    else
+        log "upgrade finished for ${module_name}: ${current_version} -> ${target_version}"
+        log "active symlink updated: ${deploy_root}/${module_name} -> $(basename "$EXTRACTED_DIR")"
+    fi
 
-    notify_info "$(format_upgrade_complete_notice \
-        "${module_name}/服务升级" \
-        "v${target_version}" \
-        "已完成版本升级：v${current_version} -> v${target_version}")"
+    if [[ "$first_install_needs_attention" -eq 1 ]]; then
+        notify_alert "$(format_error_notice \
+            "${module_name}/首次部署" \
+            "P1" \
+            "待补充生产配置" \
+            "首次启动或健康检查未通过，已保留解压目录和活动链接" \
+            "${module_name} 已部署但服务尚未确认可用" \
+            "生产配置尚未就绪或外部依赖未连通" \
+            "更新 ${deploy_root}/${module_name}/.env 或 config/local.toml 后运行 scripts/starter.sh start 并执行健康检查")"
+    else
+        notify_info "$(format_upgrade_complete_notice \
+            "${module_name}/服务升级" \
+            "v${target_version}" \
+            "已完成版本升级：v${current_version} -> v${target_version}")"
+    fi
 
     active_module_dir="${deploy_root}/${module_name}"
     config_backup_script="${active_module_dir}/scripts/config_backup.sh"

@@ -1,5 +1,5 @@
 # One module name per line. Lines starting with # are ignored.
-# 当前已接入统一升级流程的模块：
+# 可参与统一部署或升级流程的模块。首次部署会在交互终端询问确认：
 # chat
 # node
 # project
