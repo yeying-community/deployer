@@ -1013,6 +1013,8 @@ for module_name in "${MODULES[@]}"; do
     fi
 
     start_status=0
+    health_check_status=0
+    first_install_needs_attention=0
     if [[ "$service_upgrade_enabled" -eq 1 ]]; then
         log "start target ${module_name}: cd ${EXTRACTED_DIR} && scripts/starter.sh start"
         # Keep stdin attached to the caller so project starters can securely
@@ -1025,6 +1027,7 @@ for module_name in "${MODULES[@]}"; do
             start_status=$?
             if [[ "$first_install" -eq 1 ]]; then
                 log "WARN! first deployment start failed for ${module_name} with exit code ${start_status}; keeping the extracted release for configuration repair"
+                first_install_needs_attention=1
             else
                 log "ERROR! failed to start target ${module_name} service with exit code ${start_status}"
                 overall_status=1
@@ -1033,7 +1036,6 @@ for module_name in "${MODULES[@]}"; do
         fi
 
         if [[ "$start_status" -eq 0 && -f "${EXTRACTED_DIR}/scripts/health-check.sh" ]]; then
-            health_check_status=0
             max_health_check_attempts=$((RETRY_TIMES + 1))
 
             for ((attempt = 1; attempt <= max_health_check_attempts; attempt++)); do
@@ -1065,6 +1067,7 @@ for module_name in "${MODULES[@]}"; do
                 if [[ "$first_install" -eq 1 ]]; then
                     log "WARN! first deployment health check failed for ${module_name}; keeping the extracted release for configuration repair"
                     overall_status=1
+                    first_install_needs_attention=1
                 else
                     log "ERROR! ${module_name} health check failed after ${max_health_check_attempts} attempt(s)"
                     overall_status=1
@@ -1112,10 +1115,21 @@ for module_name in "${MODULES[@]}"; do
         log "active symlink updated: ${deploy_root}/${module_name} -> $(basename "$EXTRACTED_DIR")"
     fi
 
-    notify_info "$(format_upgrade_complete_notice \
-        "${module_name}/服务升级" \
-        "v${target_version}" \
-        "已完成版本升级：v${current_version} -> v${target_version}")"
+    if [[ "$first_install_needs_attention" -eq 1 ]]; then
+        notify_alert "$(format_error_notice \
+            "${module_name}/首次部署" \
+            "P1" \
+            "待补充生产配置" \
+            "首次启动或健康检查未通过，已保留解压目录和活动链接" \
+            "${module_name} 已部署但服务尚未确认可用" \
+            "生产配置尚未就绪或外部依赖未连通" \
+            "更新 ${deploy_root}/${module_name}/.env 或 config/local.toml 后运行 scripts/starter.sh start 并执行健康检查")"
+    else
+        notify_info "$(format_upgrade_complete_notice \
+            "${module_name}/服务升级" \
+            "v${target_version}" \
+            "已完成版本升级：v${current_version} -> v${target_version}")"
+    fi
 
     active_module_dir="${deploy_root}/${module_name}"
     config_backup_script="${active_module_dir}/scripts/config_backup.sh"
