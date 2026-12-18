@@ -61,6 +61,7 @@ load_host_profile /etc/profile
 script_dir=$(cd "$(dirname "$0")" || exit 1; pwd)
 # shellcheck disable=SC1091
 source "${script_dir}/../common/common.sh"
+source "${script_dir}/package_lock.sh"
 feishu_common_sh="${script_dir}/../feishu-notify/common.sh"
 if [[ -f "$feishu_common_sh" ]]; then
     # shellcheck disable=SC1090
@@ -78,9 +79,6 @@ fi
 
 init_log_file "${COMPILE_PACKAGES_LOG_FILE:-/opt/logs/package.log}"
 
-lock_file="${COMPILE_PACKAGES_LOCK_FILE:-/tmp/operator-compile-packages.lock}"
-lock_notice_file="${COMPILE_PACKAGES_LOCK_NOTICE_FILE:-${lock_file}.notice}"
-lock_notice_interval="${COMPILE_PACKAGES_LOCK_NOTICE_INTERVAL_SECONDS:-300}"
 repository_config_file="${repositories_file_override:-${script_dir}/manual-package.conf}"
 env_file="${script_dir}/.env"
 code_root="/root/code"
@@ -102,45 +100,10 @@ cleanup_active_build() {
     fi
     active_build_repo=""
     active_build_workspace=""
+    close_package_repository_lock 200 || true
 }
 
 trap cleanup_active_build EXIT
-
-acquire_compile_lock() {
-    if [[ "${COMPILE_PACKAGES_LOCK_HELD:-0}" == "1" ]]; then
-        log "compile packages release lock held by automatic package runner: ${lock_file}"
-        return 0
-    fi
-    touch "$lock_file"
-    exec 200<>"$lock_file"
-    if ! flock -n 200; then
-        local now last_notice holder busy_exit_code
-
-        busy_exit_code="${COMPILE_PACKAGES_LOCK_BUSY_EXIT_CODE:-0}"
-        [[ "$busy_exit_code" =~ ^[0-9]+$ ]] && (( busy_exit_code <= 255 )) || busy_exit_code=2
-
-        now=$(date +%s)
-        last_notice=0
-        holder=$(tr '\n' ' ' < "$lock_file" | sed 's/[[:space:]]*$//' || true)
-        if [[ -f "$lock_notice_file" ]]; then
-            last_notice=$(stat -c "%Y" "$lock_notice_file" 2>/dev/null || echo 0)
-        fi
-
-        if [[ "$lock_notice_interval" =~ ^[0-9]+$ ]] && (( now - last_notice >= lock_notice_interval )); then
-            log "WARN! compile packages task is already running, skip this cycle, lock file: ${lock_file}, holder: ${holder:-unknown}"
-            touch "$lock_notice_file"
-        fi
-
-        exit "$busy_exit_code"
-    fi
-
-    : > "$lock_file"
-    printf 'pid=%s user=%s started=%s cwd=%s\n' "$$" "$(id -un 2>/dev/null || echo unknown)" "$(date '+%Y-%m-%d %H:%M:%S')" "$(pwd)" >&200
-    rm -f "$lock_notice_file"
-    log "acquired lock: ${lock_file}"
-}
-
-acquire_compile_lock
 
 if [[ -f "$env_file" ]]; then
     # shellcheck disable=SC1090
@@ -791,6 +754,10 @@ if [[ ! -f "$transfer_script" ]]; then
     log "ERROR! transfer script is missing: ${transfer_script}"
     exit 1
 fi
+if ! command -v flock >/dev/null 2>&1; then
+    log "ERROR! flock is required to serialize package builds per repository"
+    exit 1
+fi
 
 mkdir -p "$package_root"
 
@@ -810,6 +777,28 @@ fi
 for module_name in "${MODULES[@]}"; do
     cleanup_active_build
     log "\nhandle module [${module_name}]"
+
+    lock_already_held=0
+    case ",${COMPILE_PACKAGES_LOCK_HELD_REPOSITORIES:-}," in
+        *",${module_name},"*) lock_already_held=1 ;;
+    esac
+    if [[ "$lock_already_held" -eq 1 ]]; then
+        log "repository lock held by automatic package runner: ${module_name}"
+    else
+        if open_package_repository_lock 200 "$module_name"; then
+            log "acquired repository package lock: $(package_repository_lock_file "$module_name")"
+        else
+            lock_status=$?
+            lock_path=$(package_repository_lock_file "$module_name")
+            if [[ "$lock_status" -eq 1 ]]; then
+                log "WARN! package task is already running for ${module_name}, skip this repository; lock file: ${lock_path}"
+                continue
+            fi
+            log "ERROR! unable to acquire package lock for ${module_name}: ${lock_path}"
+            overall_status=1
+            continue
+        fi
+    fi
 
     module_dir="${code_root}/${module_name}"
     package_script="${module_dir}/scripts/package.sh"

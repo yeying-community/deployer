@@ -5,6 +5,7 @@ set -eo pipefail
 umask 077
 
 script_dir=$(cd "$(dirname "$0")" || exit 1; pwd)
+source "${script_dir}/package_lock.sh"
 config_file="${AUTO_PACKAGE_CONFIG_FILE:-${script_dir}/auto-package.conf}"
 state_dir="${AUTO_PACKAGE_STATE_DIR:-/var/lib/deployer-auto-package}"
 code_root="${AUTO_PACKAGE_CODE_ROOT:-/root/code}"
@@ -45,15 +46,6 @@ fi
 log() {
     printf '[%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" | tee -a "$log_file"
 }
-
-compile_lock_file="${COMPILE_PACKAGES_LOCK_FILE:-/tmp/operator-compile-packages.lock}"
-touch "$compile_lock_file"
-exec 10<>"$compile_lock_file"
-if ! flock -n 10; then
-    log "manual or scheduled package compilation already holds ${compile_lock_file}; skip this cycle without changing checkpoints"
-    exit 0
-fi
-log "acquired shared compile lock: ${compile_lock_file}"
 
 write_source_state() {
     local repository=$1 source_commit=$2 temp_file
@@ -178,9 +170,55 @@ fi
 selected_repositories=()
 selected_tags=()
 overall_status=0
+repository_lock_fds=()
+previous_repository_index=""
+previous_repository_selected=0
+temporary_repositories=""
 
+release_auto_package_locks() {
+    local index fd
+    for index in "${!repository_lock_fds[@]}"; do
+        fd="${repository_lock_fds[$index]}"
+        [[ -n "$fd" ]] || continue
+        close_package_repository_lock "$fd" || true
+        repository_lock_fds[$index]=""
+    done
+    [[ -z "$temporary_repositories" ]] || rm -f "$temporary_repositories"
+}
+trap release_auto_package_locks EXIT
+
+repository_index=0
 for repository in "${repositories[@]}"; do
+    if [[ -n "$previous_repository_index" && "$previous_repository_selected" -eq 0 ]]; then
+        previous_fd="${repository_lock_fds[$previous_repository_index]}"
+        if [[ -n "$previous_fd" ]]; then
+            close_package_repository_lock "$previous_fd" || true
+            repository_lock_fds[$previous_repository_index]=""
+        fi
+    fi
+    current_repository_index=$repository_index
+    repository_index=$((repository_index + 1))
+    previous_repository_index=$current_repository_index
+    previous_repository_selected=0
+
     if [[ "$initialize" -eq 1 && -n "$initialize_repository" && "$repository" != "$initialize_repository" ]]; then
+        continue
+    fi
+
+    repository_lock_fd=$((20 + current_repository_index))
+    if open_package_repository_lock "$repository_lock_fd" "$repository"; then
+        repository_lock_fds[$current_repository_index]="$repository_lock_fd"
+        log "acquired repository package lock: $(package_repository_lock_file "$repository")"
+    else
+        lock_status=$?
+        if [[ "$lock_status" -eq 1 ]]; then
+            log "WARN! package task is already running for ${repository}, skip this repository; lock file: $(package_repository_lock_file "$repository")"
+            repository_lock_fds[$current_repository_index]=""
+            continue
+        fi
+        log "ERROR! unable to acquire package lock for ${repository}: $(package_repository_lock_file "$repository")"
+        overall_status=1
+        repository_lock_fds[$current_repository_index]=""
         continue
     fi
 
@@ -259,6 +297,7 @@ for repository in "${repositories[@]}"; do
         if git -C "$repository_dir" diff --quiet "$pending_source" "$remote_commit" -- "${repository_pathspecs[@]}"; then
             selected_repositories+=("$repository")
             selected_tags+=("${repository}:${pending_tag}")
+            previous_repository_selected=1
             log "retrying pending automatic release for ${repository}: ${pending_tag} from ${pending_source}"
             continue
         else
@@ -329,7 +368,16 @@ for repository in "${repositories[@]}"; do
         log "configured package inputs changed for ${repository}: ${baseline} -> ${remote_commit}"
     fi
     selected_repositories+=("$repository")
+    previous_repository_selected=1
 done
+
+if [[ -n "$previous_repository_index" && "$previous_repository_selected" -eq 0 ]]; then
+    previous_fd="${repository_lock_fds[$previous_repository_index]}"
+    if [[ -n "$previous_fd" ]]; then
+        close_package_repository_lock "$previous_fd" || true
+        repository_lock_fds[$previous_repository_index]=""
+    fi
+fi
 
 if [[ "$initialize" -eq 1 ]]; then
     exit "$overall_status"
@@ -351,7 +399,6 @@ if [[ "$check_only" -eq 1 ]]; then
 fi
 
 temporary_repositories=$(mktemp "${TMPDIR:-/tmp}/auto-package-repositories.XXXXXX")
-trap 'rm -f "$temporary_repositories"' EXIT
 printf '%s\n' "${selected_repositories[@]}" > "$temporary_repositories"
 compile_args=(--publish --repositories-file "$temporary_repositories" --success-state-dir "$state_dir")
 for tag_override in "${selected_tags[@]}"; do
@@ -360,16 +407,18 @@ done
 
 log "starting automatic release for: ${selected_repositories[*]}"
 set +e
+held_repositories=""
+for selected_repository in "${selected_repositories[@]}"; do
+    if [[ -n "$held_repositories" ]]; then
+        held_repositories+=','
+    fi
+    held_repositories+="$selected_repository"
+done
 COMPILE_PACKAGES_LOG_FILE="$log_file" \
-    COMPILE_PACKAGES_LOCK_BUSY_EXIT_CODE=75 \
-    COMPILE_PACKAGES_LOCK_HELD=1 \
+    COMPILE_PACKAGES_LOCK_HELD_REPOSITORIES="$held_repositories" \
     "$compile_script" "${compile_args[@]}" >/dev/null 2>&1
 compile_status=${PIPESTATUS[0]}
 set -e
-if [[ "$compile_status" -eq 75 ]]; then
-    log "automatic release deferred because a manual compile task holds the release lock"
-    exit 0
-fi
 if [[ "$compile_status" -ne 0 ]]; then
     log "ERROR! automatic release failed with exit code ${compile_status}; successful repositories retain their own checkpoints, failed tags remain pending"
     exit "$compile_status"
