@@ -803,6 +803,10 @@ for module_name in "${MODULES[@]}"; do
         current_version="$SELECTED_VERSION"
         current_dir="${deploy_root}/${SELECTED_NAME}"
         log "current version: ${current_version}"
+        if [[ -f "${current_dir}/.first-install-pending" && "${SELECTED_NAME}" == "$target_dir_name" ]]; then
+            first_install=1
+            log "retrying previously confirmed first deployment for ${module_name}: ${current_version}"
+        fi
     else
         if ! confirm_first_install "$module_name" "$target_version"; then
             log "first deployment skipped for ${module_name}"
@@ -1093,6 +1097,10 @@ for module_name in "${MODULES[@]}"; do
         fi
     fi
 
+    if [[ "$first_install" -eq 1 ]]; then
+        : > "${EXTRACTED_DIR}/.first-install-pending"
+    fi
+
     if ! update_active_module_symlink "$module_name" "$EXTRACTED_DIR"; then
         log "ERROR! failed to update active symlink for ${module_name}"
         notify_alert "$(format_error_notice \
@@ -1108,8 +1116,15 @@ for module_name in "${MODULES[@]}"; do
     fi
 
     if [[ "$first_install" -eq 1 ]]; then
+        if [[ "$first_install_needs_attention" -eq 0 ]]; then
+            rm -f "${EXTRACTED_DIR}/.first-install-pending"
+        fi
         log "first deployment installed for ${module_name}: ${target_version}"
-        log "active symlink updated: ${deploy_root}/${module_name} -> $(basename "$EXTRACTED_DIR"); update configuration and run scripts/starter.sh start when ready"
+        if [[ "$first_install_needs_attention" -eq 1 ]]; then
+            log "active symlink updated: ${deploy_root}/${module_name} -> $(basename "$EXTRACTED_DIR"); update configuration and rerun upgrade.sh or scripts/starter.sh start when ready"
+        else
+            log "active symlink updated: ${deploy_root}/${module_name} -> $(basename "$EXTRACTED_DIR")"
+        fi
     else
         log "upgrade finished for ${module_name}: ${current_version} -> ${target_version}"
         log "active symlink updated: ${deploy_root}/${module_name} -> $(basename "$EXTRACTED_DIR")"

@@ -20,5 +20,7 @@ fi
 
 grep -q 'requires an interactive terminal' "$LOGFILE"
 grep -q 'scripts/starter.sh start' "$script_dir/upgrade.sh"
+grep -q '\.first-install-pending' "$script_dir/upgrade.sh"
+grep -q 'retrying previously confirmed first deployment' "$script_dir/upgrade.sh"
 
 printf '%s\n' 'first-install guard tests passed'
