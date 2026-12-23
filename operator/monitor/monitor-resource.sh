@@ -19,6 +19,7 @@ feishu_scene="default_notify"
 notify_from=""
 memory_available_threshold_mb=1024
 cpu_usage_threshold=60
+process_display_number=10
 
 if [[ -f "$env_file" ]]; then
     set -a
@@ -44,6 +45,20 @@ if [[ "$configured_cpu_threshold" =~ ^[0-9]+$ ]] && (( 10#$configured_cpu_thresh
     cpu_usage_threshold=$((10#$configured_cpu_threshold))
 elif [[ -n "$configured_cpu_threshold" ]]; then
     log "CPU_USAGE_THRESHOLD is invalid, using default ${cpu_usage_threshold}%: ${configured_cpu_threshold}"
+fi
+
+configured_process_display_number="${PROCESS_DISPLAY_NUMBER:-}"
+if [[ "$configured_process_display_number" =~ ^0*([1-9][0-9]*)$ ]]; then
+    normalized_process_display_number="${BASH_REMATCH[1]}"
+    if (( ${#normalized_process_display_number} > 3 )); then
+        process_display_number=100
+    elif (( 10#$normalized_process_display_number > 100 )); then
+        process_display_number=100
+    else
+        process_display_number=$((10#$normalized_process_display_number))
+    fi
+elif [[ -n "$configured_process_display_number" ]]; then
+    log "PROCESS_DISPLAY_NUMBER is invalid, using default ${process_display_number}: ${configured_process_display_number}"
 fi
 
 notify_feishu() {
@@ -117,8 +132,8 @@ get_top_processes() {
         return 0
     fi
 
-    if ! process_lines=$(LC_ALL=C ps -eo pid,user,pcpu,pmem,args --sort="$sort_field" 2>/dev/null | awk '
-        NR > 1 && count < 2 {
+    if ! process_lines=$(LC_ALL=C ps -eo pid,user,pcpu,pmem,args --sort="$sort_field" 2>/dev/null | awk -v max_count="$process_display_number" '
+        NR > 1 && count < max_count {
             pid = $1
             user = $2
             cpu = $3
