@@ -160,7 +160,7 @@ get_top_processes() {
 }
 
 check_memory() {
-    local available_kb available_mb top_processes
+    local available_kb available_mb total_kb total_mb top_processes
 
     if ! available_kb=$(awk '/^MemAvailable:/ { print $2; found = 1; exit } END { if (!found) exit 1 }' /proc/meminfo); then
         log "ERROR! failed to read MemAvailable from /proc/meminfo"
@@ -172,6 +172,12 @@ check_memory() {
     fi
 
     available_mb=$((available_kb / 1024))
+    if ! total_kb=$(awk '/^MemTotal:/ { print $2; found = 1; exit } END { if (!found) exit 1 }' /proc/meminfo) || ! [[ "$total_kb" =~ ^[0-9]+$ ]]; then
+        log "ERROR! failed to read MemTotal from /proc/meminfo"
+        total_mb="未知"
+    else
+        total_mb=$((total_kb / 1024))
+    fi
     log "available memory: ${available_mb} MB (threshold: ${memory_available_threshold_mb} MB)"
     if (( available_mb >= memory_available_threshold_mb )); then
         log "available memory is above the alert threshold, no notification sent"
@@ -183,6 +189,7 @@ check_memory() {
     notify_feishu "$(format_resource_alert \
         "主机内存告警" \
         "- 可用内存：${available_mb} MB
+- 节点总内存：${total_mb} MB
 - 告警阈值：${memory_available_threshold_mb} MB
 - 内存占用最高进程：
 ${top_processes}" \
@@ -197,7 +204,7 @@ check_cpu() {
         return 0
     fi
 
-    local sar_output idle_percent cpu_usage top_processes
+    local sar_output idle_percent cpu_usage top_processes cpu_processors cpu_frequency
     if ! sar_output=$(LC_ALL=C sar -u 1 5 2>&1); then
         log "ERROR! failed to collect CPU usage with sar: ${sar_output}"
         notify_feishu "$(format_resource_alert \
@@ -230,10 +237,14 @@ check_cpu() {
     fi
 
     log "CPU usage exceeds the alert threshold, sending notification"
+    cpu_processors=$(awk '/^processor[[:space:]]*:/ { count++ } END { if (count > 0) print count; else print "未知" }' /proc/cpuinfo)
+    cpu_frequency=$(awk -F: '/^cpu MHz[[:space:]]*:/ { value = $2; gsub(/^[[:space:]]+|[[:space:]]+$/, "", value); if (value ~ /^[0-9]+([.][0-9]+)?$/) { if (!(value in seen)) { seen[value] = 1; frequencies[++count] = value } } } END { if (count == 0) print "未知"; else { for (i = 1; i <= count; i++) printf "%s%s", (i == 1 ? "" : ", "), frequencies[i]; print " MHz" } }' /proc/cpuinfo)
     top_processes=$(get_top_processes cpu)
     notify_feishu "$(format_resource_alert \
         "主机 CPU 使用率告警" \
         "- CPU 使用率（5 秒平均）：${cpu_usage}%
+- Processor 数量：${cpu_processors}
+- CPU 主频：${cpu_frequency}
 - 告警阈值：${cpu_usage_threshold}%
 - CPU 占用最高进程：
 ${top_processes}" \
