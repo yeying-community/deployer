@@ -34,6 +34,15 @@ resolve_release_range "$repo" v0.0.2 "$second_source"
 [[ "$new_ref" == "$second_source" ]]
 [[ "$target_ref" == v0.0.2 ]]
 
+module_name=homepage
+build_raw_payload "$repo" "$old_ref..$new_ref"
+grep -Fq -- '- Files Changed：1' <<< "$raw_report"
+grep -Fq -- '- Lines of code changes：+1 / -0' <<< "$raw_report"
+if LC_ALL=C grep -q $'\001' <<< "$raw_report"; then
+  echo 'raw release payload contains a control character' >&2
+  exit 1
+fi
+
 release_identity=""
 resolve_default_range "$repo" >/dev/null 2>&1 && {
   echo 'default range unexpectedly resolved without an origin tracking ref' >&2

@@ -219,12 +219,9 @@ build_raw_payload() {
   [[ "$commit_total" -gt 0 ]] || return 1
 
   stats_line="$(git -C "$repo_dir" diff --shortstat "$old_ref" "$new_ref" | sed 's/^ *//')"
-  files_changed="$(printf '%s
-' "$stats_line" | sed -n 's/.*\([0-9][0-9]*\) files\? changed.*//p')"
-  insertions="$(printf '%s
-' "$stats_line" | sed -n 's/.*\([0-9][0-9]*\) insertions\?(+).*//p')"
-  deletions="$(printf '%s
-' "$stats_line" | sed -n 's/.*\([0-9][0-9]*\) deletions\?(-).*//p')"
+  files_changed="$(printf '%s\n' "$stats_line" | sed -nE 's/.*([0-9]+) files? changed.*/\1/p')"
+  insertions="$(printf '%s\n' "$stats_line" | sed -nE 's/.*([0-9]+) insertions?\(\+\).*/\1/p')"
+  deletions="$(printf '%s\n' "$stats_line" | sed -nE 's/.*([0-9]+) deletions?\(-\).*/\1/p')"
   files_changed="${files_changed:-0}"
   insertions="${insertions:-0}"
   deletions="${deletions:-0}"
