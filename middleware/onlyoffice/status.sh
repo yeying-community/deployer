@@ -1,17 +1,27 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-cd "$script_dir"
-
-if [[ -f .env ]]; then
-  # shellcheck disable=SC1091
-  source .env
-fi
-
-bind_address="${ONLYOFFICE_BIND_ADDRESS:-127.0.0.1}"
-port="${ONLYOFFICE_PORT:-18088}"
-
+cd "$(dirname "${BASH_SOURCE[0]}")"
 docker compose ps
-curl --fail --silent --show-error "http://${bind_address}:${port}/healthcheck"
-echo
+container=$(docker compose ps --quiet onlyoffice)
+if [[ -z "$container" || "$(docker inspect --format '{{.State.Health.Status}}' "$container")" != healthy ]]; then
+  echo "ONLYOFFICE is stopped, initializing fonts or unhealthy." >&2
+  exit 1
+fi
+endpoint=$(docker compose port onlyoffice 80)
+# Probe the published port even when Docker reports a wildcard bind address.
+endpoint=${endpoint/#0.0.0.0:/127.0.0.1:}
+base="http://${endpoint}"
+if [[ "$(curl --noproxy '*' -fsS --max-time 10 "$base/healthcheck")" != true ]]; then
+  echo "ONLYOFFICE healthcheck failed." >&2
+  exit 1
+fi
+api="$base/web-apps/apps/api/documents/api.js"
+version=$(docker compose exec -T onlyoffice dpkg-query -W -f='${Version}' onlyoffice-documentserver)
+script=$(curl --noproxy '*' -fsS --max-time 15 "$api")
+if [[ "$script" != *"window.DocsAPI"* || "$script" != *"_dc=$version\""* ]]; then
+  echo "The editor API is missing or does not match the installed package $version." >&2
+  exit 1
+fi
+echo "ONLYOFFICE $version healthcheck=true, editor API ready at $api"
+docker compose exec -T onlyoffice /usr/local/sbin/yeying-office-fix-colorpalette.sh --check
