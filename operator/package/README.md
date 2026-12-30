@@ -35,43 +35,6 @@ printf 'router\n' > /tmp/router-repositories.conf
 rm /tmp/router-repositories.conf
 ```
 
-从旧版目录迁移时，先暂停旧 timer，再更新 deployer。保留原有 WebDAV 凭据。旧的手动仓库名单 `package-modules.conf` 或 `manual-package-repositories.conf` 可改名为 `manual-package.conf`，不要把自动仓库再复制进这份手动名单。旧自动配置 `auto-package-paths.conf` 使用“仓库 路径”格式，不能直接改名；请按下方新格式转换后保存为 `auto-package.conf`：
-
-```ini
-[router]
-path=:(glob)internal/**/*.go
-path=:(top,literal)go.mod
-path=scripts/
-
-[homepage]
-path=wallet/
-```
-
-自动配置的每个仓库必须有一个 section；同一仓库可重复写 `path=`。当前仅支持 `path`，尚未实现的键会报错。
-
-```bash
-systemctl disable --now deployer-auto-package.timer
-cd /root/code/deployer
-git fetch origin main
-git status --short
-git switch main
-git merge --ff-only origin/main
-cd /root/code/deployer/operator
-if [[ ! -e package/manual-package.conf && -e package/manual-package-repositories.conf ]]; then mv package/manual-package-repositories.conf package/manual-package.conf; fi
-if [[ ! -e package/manual-package.conf && -e package/package-modules.conf ]]; then mv package/package-modules.conf package/manual-package.conf; fi
-if [[ ! -e package/manual-package.conf && -e upgrade/package-modules.conf ]]; then mv upgrade/package-modules.conf package/manual-package.conf; fi
-if [[ ! -e package/.env && -e upgrade/.env ]]; then install -m 600 upgrade/.env package/.env; fi
-install -m 0644 package/systemd/deployer-auto-package.service /etc/systemd/system/
-install -m 0644 package/systemd/deployer-auto-package.timer /etc/systemd/system/
-chmod 700 package/auto_package.sh
-systemctl daemon-reload
-cd /root/code/deployer/operator/package
-./auto_package.sh --check
-systemctl enable --now deployer-auto-package.timer
-```
-
-这里复制旧 `.env` 而不是移动它，因为打包器从 `package/.env` 读取发布凭据，升级器仍从 `upgrade/.env` 读取凭据和升级参数。若两边凭据不同，可分别维护。已有自动打包检查点保存在 `/var/lib/deployer-auto-package`，目录调整后不要重新初始化；检查通过后直接启用 timer。
-
 ## 人工打包
 
 ```bash
@@ -86,6 +49,8 @@ tail -n 200 /opt/logs/package.log
 tail -f /opt/logs/package.log
 ```
 
+打包入口启动时会在终端打印详细日志路径。单独运行 `transfer_packages.sh` 时，还会打印 `/opt/logs/transfer-packages.log`，其中保留 WebDAV HTTP 状态和响应详情。
+
 默认从仓库最大语义版本递增 patch。需要递增 minor 或 major 时传入 `--bump minor` 或 `--bump major`。版本文件变更只存在于 tag 指向的 release commit，不推送到社区 `main`；tag 记录打包时的 `main` 源码提交，制品名和 manifest 使用该 `main` commit 的短哈希。若 `origin/main` 与最新 release tag 记录的源码提交相同，脚本会先检查该 tag 是否已有本地发布清单。已完成发布的版本会跳过，尚未完成的会复用本地清单和制品继续上传。单个 artifact 可通过 `--unit-version REPOSITORY:UNIT=VERSION` 覆盖版本。
 
 通常重新执行同一命令即可恢复失败的上传：
@@ -94,7 +59,9 @@ tail -f /opt/logs/package.log
 ./compile_packages.sh --publish
 ```
 
-发布前脚本会将全部制品和清单保存在 `/opt/package`。只有制品、可选校验文件和清单都上传成功后，才会写入本地 `.published` 完成标记。传输脚本会先比较远端同名文件，内容一致时跳过上传，内容不同或远端无法验证时失败保护版本。此前已经失败的发布若没有保留清单，会按原 tag 重建清单，并复用 `/opt/package` 内仍存在的同名制品。若重试后发现远端同名制品与本地重建内容不同，脚本会停止以避免覆盖已发布文件。
+发布前脚本会将全部制品和清单保存在 `/opt/package`。只有制品、可选校验文件和清单都上传成功后，才会写入本地 `.published` 完成标记。传输脚本会先比较远端同名文件，内容一致时跳过上传，内容不同或远端无法验证时失败保护版本。重试时脚本会复用保留的清单和制品；若清单缺失，则按原 tag 重建并复用 `/opt/package` 中仍存在的同名制品。脚本会验证已存在文件，发现内容不一致时停止上传，避免覆盖远端制品。
+
+WebDAV 返回 HTTP 507 时，终端会说明远端存储空间或配额不足并停止对该错误重试。其他上传失败会继续重试，并在终端提示查看 `/opt/logs/package.log`。HTTP 状态和服务端响应也保存在 `/opt/logs/transfer-packages.log`。释放或扩充远端存储空间后，重新运行相同的 `compile_packages.sh --publish` 命令即可恢复未完成发布。
 
 编译器在临时 detached worktree 和空输出目录中构建，拒绝不干净或无法安全快进的仓库，不会把构建输出写入项目工作区。成功上传表示制品已发布；是否升级由 `upgrade/upgrade.sh` 单独控制。
 
@@ -174,7 +141,7 @@ tail -n 100 /opt/logs/package.log
 systemctl disable --now deployer-auto-package.timer
 ```
 
-GitHub 的 `main` 应继续受 PR 和状态检查规则保护，打包凭据不应进入绕过名单；通过 tag ruleset 禁止删除或移动 `v*` 发布 tag。systemd 服务以 root 运行以兼容 `/root/code`、凭据和 `/opt` 目录权限。
+GitHub 的 `main` 应继续受 PR 和状态检查规则保护，打包凭据不应进入绕过名单；通过 tag ruleset 禁止删除或移动 `v*` 发布 tag。systemd 服务以 root 运行，以匹配 `/root/code`、凭据和 `/opt` 目录权限。
 
 ## 回归测试
 
@@ -187,4 +154,5 @@ bash operator/package/tests/test_compile_publish_retry.sh
 bash operator/package/tests/test_compile_profile.sh
 bash operator/package/tests/test_auto_package.sh
 bash operator/package/tests/test_auto_package_state.sh
+bash operator/package/tests/test_transfer_log_path.sh
 ```

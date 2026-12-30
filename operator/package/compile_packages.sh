@@ -72,12 +72,13 @@ fi
 # while preserving profile-provided entries such as Maven and nvm CLIs.
 export PATH="/usr/local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin${PATH:+:${PATH}}"
 
+init_log_file "${COMPILE_PACKAGES_LOG_FILE:-/opt/logs/package.log}"
+log "detailed log file: ${LOGFILE}"
+
 if ! command -v jq >/dev/null 2>&1; then
-    printf '%s\n' "ERROR! jq is required for package API and release manifest validation" >&2
+    log "ERROR! jq is required for package API and release manifest validation"
     exit 1
 fi
-
-init_log_file "${COMPILE_PACKAGES_LOG_FILE:-/opt/logs/package.log}"
 
 repository_config_file="${repositories_file_override:-${script_dir}/manual-package.conf}"
 env_file="${script_dir}/.env"
@@ -250,7 +251,7 @@ EOF
 upload_with_retry() {
     local filename=$1
     local notify_success=${2:-True}
-    local attempt
+    local attempt transfer_output transfer_status upload_http_status
     local module_name="" version=""
 
     module_name=${filename%%-v*}
@@ -265,7 +266,12 @@ upload_with_retry() {
 
     for attempt in 1 2 3; do
         log "upload attempt ${attempt}/3: ${filename}"
-        if bash "$transfer_script" upload "$filename" 200>&- >> "$LOGFILE" 2>&1; then
+        transfer_status=0
+        transfer_output=$(bash "$transfer_script" upload "$filename" 200>&- 2>&1) || transfer_status=$?
+        if [[ -n "$transfer_output" ]]; then
+            printf '%s\n' "$transfer_output" >> "$LOGFILE"
+        fi
+        if [[ "$transfer_status" -eq 0 ]]; then
             log "upload completed: ${filename}"
             if [[ "$notify_success" == "True" ]]; then
                 notify_message "$dingtalk_need_at" "$(format_release_notice \
@@ -277,7 +283,13 @@ upload_with_retry() {
             fi
             return 0
         fi
-        log "upload failed on attempt ${attempt}/3: ${filename}"
+        upload_http_status=$(printf '%s\n' "$transfer_output" | sed -nE 's/.*http status ([0-9]{3}).*/\1/p' | tail -n 1)
+        if [[ "$upload_http_status" == "507" ]]; then
+            log "ERROR! upload failed: ${filename}, HTTP 507 Insufficient Storage. Remote WebDAV storage space or quota is insufficient. Details: ${LOGFILE} and /opt/logs/transfer-packages.log"
+            return 1
+        fi
+
+        log "upload failed on attempt ${attempt}/3: ${filename}. See ${LOGFILE} for the HTTP status and server response."
         if [[ "$attempt" -lt 3 ]]; then
             local delay=$((5 * (2 ** (attempt - 1))))
             log "retrying ${filename} after ${delay}s backoff"

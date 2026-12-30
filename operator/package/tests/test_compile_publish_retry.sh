@@ -35,7 +35,10 @@ printf '%s\n' "$filename" >> "$root/transfers"
 # Every file and the manifest must already be retained before the first upload.
 manifest=$(find "$root/packages" -name 'release-manifest-*.json' | head -n 1)
 [[ -f "$manifest" ]]
-if [[ -f "$root/fail" && "$filename" == *"$(cat "$root/fail")"* ]]; then exit 1; fi
+if [[ -f "$root/fail" && "$filename" == *"$(cat "$root/fail")"* ]]; then
+    printf 'ERROR! upload failed for %s, http status 507\n' "$filename" >&2
+    exit 4
+fi
 if [[ -f "$root/remote/$filename" ]]; then
     cmp -s "$root/packages/$filename" "$root/remote/$filename"
 else
@@ -112,6 +115,13 @@ assert_count() {
 # Partial artifact failure must retain all files, omit remote manifest and fail.
 printf 'second-web\n' > "$tmp_dir/fail"
 expect_failure
+grep -q "detailed log file: $tmp_dir/package.log" "$tmp_dir/run.log"
+grep -q 'HTTP 507 Insufficient Storage' "$tmp_dir/package.log"
+grep -q 'HTTP 507 Insufficient Storage' "$tmp_dir/run.log"
+if grep -q 'retrying .* after .* backoff' "$tmp_dir/run.log"; then
+    echo 'HTTP 507 unexpectedly triggered an upload retry' >&2
+    exit 1
+fi
 assert_count builds 1
 [[ "$(git -C "$repo" tag --list | wc -l | tr -d ' ')" == 1 ]]
 manifest=$(find "$tmp_dir/packages" -name 'release-manifest-*.json')

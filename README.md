@@ -19,7 +19,7 @@
   基础设施相关内容，例如链节点、证书、容器运行环境
 
 - `middleware/`
-  常用中间件部署模板，例如 Redis、MySQL、PostgreSQL、MinIO、Kafka
+  常用中间件部署模板，例如 Redis、MySQL、PostgreSQL、MinIO、Kafka 和 [ONLYOFFICE Docs](./middleware/onlyoffice/README.md)
 
 - `operator/`
   运维脚本、升级脚本、监控和变更辅助工具

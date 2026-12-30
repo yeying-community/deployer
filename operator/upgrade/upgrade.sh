@@ -14,7 +14,8 @@ if [[ -f "$feishu_common_sh" ]]; then
     source "$feishu_common_sh"
 fi
 
-init_log_file "upgrade.log"
+init_log_file "${UPGRADE_LOG_FILE:-/opt/logs/upgrade.log}"
+log "detailed log file: ${LOGFILE}"
 
 lock_file="${UPGRADE_LOCK_FILE:-/tmp/operator-upgrade.lock}"
 lock_notice_file="${UPGRADE_LOCK_NOTICE_FILE:-${lock_file}.notice}"
@@ -31,6 +32,11 @@ dingtalk_force_at="True"
 feishu_scene="upgrade_service"
 overall_status=0
 notify_type="版本升级"
+
+if ! command -v flock >/dev/null 2>&1; then
+    log "ERROR! flock is required to serialize upgrade tasks"
+    exit 1
+fi
 
 acquire_upgrade_lock() {
     touch "$lock_file"
