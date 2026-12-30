@@ -115,6 +115,7 @@ assert_count() {
 # Partial artifact failure must retain all files, omit remote manifest and fail.
 printf 'second-web\n' > "$tmp_dir/fail"
 expect_failure
+grep -q "detailed log file: $tmp_dir/package.log" "$tmp_dir/run.log"
 grep -q 'HTTP 507 Insufficient Storage' "$tmp_dir/package.log"
 grep -q 'HTTP 507 Insufficient Storage' "$tmp_dir/run.log"
 if grep -q 'retrying .* after .* backoff' "$tmp_dir/run.log"; then

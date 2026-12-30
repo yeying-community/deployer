@@ -45,6 +45,8 @@ cd /root/code/deployer/operator/upgrade
 ./upgrade.sh
 ```
 
+每次运行都会在终端打印详细日志路径，默认是 `/opt/logs/upgrade.log`。服务启停、健康检查、静态站点部署和制品下载的脚本输出也会写入该日志。
+
 远程服务包版本只有严格高于本地版本时才会升级。静态 artifact 按 `static-units.conf` 中的站点选择，manifest 与归档校验通过后原子切换 `current`；HTTP 健康检查失败时会恢复旧链接。升级结果查看：
 
 ```bash
@@ -121,4 +123,5 @@ bash scripts/upgrade.sh <prepare|copy-config|post-copy|finalize> <current-dir> <
 bash operator/upgrade/tests/test_upgrade_target_config.sh
 bash operator/upgrade/tests/test_download_only.sh
 bash operator/upgrade/tests/test_deploy_static_artifact.sh
+bash operator/upgrade/tests/test_log_path.sh
 ```

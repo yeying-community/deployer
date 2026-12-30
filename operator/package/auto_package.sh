@@ -12,6 +12,16 @@ code_root="${AUTO_PACKAGE_CODE_ROOT:-/root/code}"
 compile_script="${AUTO_PACKAGE_COMPILE_SCRIPT:-${script_dir}/compile_packages.sh}"
 lock_file="${AUTO_PACKAGE_LOCK_FILE:-/tmp/operator-auto-package.lock}"
 log_file="${AUTO_PACKAGE_LOG_FILE:-/opt/logs/package.log}"
+
+mkdir -p "$(dirname "$log_file")" "$state_dir"
+touch "$log_file" "$lock_file"
+
+log() {
+    printf '[%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" | tee -a "$log_file"
+}
+
+log "detailed log file: ${log_file}"
+
 initialize=0
 check_only=0
 initialize_repository=""
@@ -31,21 +41,15 @@ if [[ $# -gt 0 ]]; then
     esac
 fi
 if ! command -v flock >/dev/null 2>&1; then
-    printf '%s\n' "ERROR! flock is required to serialize automatic package checks" >&2
+    log "ERROR! flock is required to serialize automatic package checks"
     exit 1
 fi
 
-mkdir -p "$(dirname "$log_file")" "$state_dir"
-touch "$log_file" "$lock_file"
 exec 9<>"$lock_file"
 if ! flock -n 9; then
-    printf '[%s] automatic package check already running; skip this cycle\n' "$(date '+%Y-%m-%d %H:%M:%S')"
+    log "automatic package check already running; skip this cycle"
     exit 0
 fi
-
-log() {
-    printf '[%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" | tee -a "$log_file"
-}
 
 write_source_state() {
     local repository=$1 source_commit=$2 temp_file

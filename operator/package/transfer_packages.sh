@@ -7,7 +7,8 @@ script_dir=$(cd "$(dirname "$0")" || exit 1; pwd)
 # shellcheck disable=SC1091
 source "${script_dir}/../common/common.sh"
 
-init_log_file "transfer-packages.log"
+init_log_file "${TRANSFER_PACKAGES_LOG_FILE:-/opt/logs/transfer-packages.log}"
+log "detailed log file: ${LOGFILE}"
 
 env_file="${WEBDAV_PACKAGE_ENV_FILE:-${script_dir}/.env}"
 package_root="/opt/package"

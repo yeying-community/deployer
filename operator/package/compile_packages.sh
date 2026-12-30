@@ -72,12 +72,13 @@ fi
 # while preserving profile-provided entries such as Maven and nvm CLIs.
 export PATH="/usr/local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin${PATH:+:${PATH}}"
 
+init_log_file "${COMPILE_PACKAGES_LOG_FILE:-/opt/logs/package.log}"
+log "detailed log file: ${LOGFILE}"
+
 if ! command -v jq >/dev/null 2>&1; then
-    printf '%s\n' "ERROR! jq is required for package API and release manifest validation" >&2
+    log "ERROR! jq is required for package API and release manifest validation"
     exit 1
 fi
-
-init_log_file "${COMPILE_PACKAGES_LOG_FILE:-/opt/logs/package.log}"
 
 repository_config_file="${repositories_file_override:-${script_dir}/manual-package.conf}"
 env_file="${script_dir}/.env"

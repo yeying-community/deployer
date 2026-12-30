@@ -49,6 +49,8 @@ tail -n 200 /opt/logs/package.log
 tail -f /opt/logs/package.log
 ```
 
+打包入口启动时会在终端打印详细日志路径。单独运行 `transfer_packages.sh` 时，还会打印 `/opt/logs/transfer-packages.log`，其中保留 WebDAV HTTP 状态和响应详情。
+
 默认从仓库最大语义版本递增 patch。需要递增 minor 或 major 时传入 `--bump minor` 或 `--bump major`。版本文件变更只存在于 tag 指向的 release commit，不推送到社区 `main`；tag 记录打包时的 `main` 源码提交，制品名和 manifest 使用该 `main` commit 的短哈希。若 `origin/main` 与最新 release tag 记录的源码提交相同，脚本会先检查该 tag 是否已有本地发布清单。已完成发布的版本会跳过，尚未完成的会复用本地清单和制品继续上传。单个 artifact 可通过 `--unit-version REPOSITORY:UNIT=VERSION` 覆盖版本。
 
 通常重新执行同一命令即可恢复失败的上传：
@@ -152,4 +154,5 @@ bash operator/package/tests/test_compile_publish_retry.sh
 bash operator/package/tests/test_compile_profile.sh
 bash operator/package/tests/test_auto_package.sh
 bash operator/package/tests/test_auto_package_state.sh
+bash operator/package/tests/test_transfer_log_path.sh
 ```

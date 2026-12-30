@@ -85,6 +85,7 @@ run_auto() {
 }
 
 run_auto --initialize
+grep -q "detailed log file: $tmp_dir/auto.log" "$tmp_dir/auto.log"
 router_initial=$(git -C "$tmp_dir/code/router" rev-parse refs/remotes/origin/main)
 homepage_initial=$(git -C "$tmp_dir/code/homepage" rev-parse refs/remotes/origin/main)
 [[ "$(cat "$tmp_dir/state/router.source")" == "$router_initial" ]]
