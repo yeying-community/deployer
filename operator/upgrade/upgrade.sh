@@ -408,6 +408,22 @@ load_upgrade_targets() {
 
 load_upgrade_targets || exit 1
 
+# Only explicitly configured services may use systemctl. Fail closed on typos.
+systemd_unit_for_module() {
+    local module=$1 entry seen=" " units=" "
+    local entries=()
+    read -ra entries <<< "${UPGRADE_SYSTEMD_UNITS:-}"
+    for entry in "${entries[@]}"; do
+        if [[ ! "$entry" =~ ^[a-z0-9]+(-[a-z0-9]+)*=[a-zA-Z0-9][a-zA-Z0-9@_.-]*\.service$ ||
+              "$seen" == *" ${entry%%=*} "* || "$units" == *" ${entry#*=} "* ]]; then
+            return 1
+        fi
+        seen+="${entry%%=*} "
+        units+="${entry#*=} "
+        if [[ "${entry%%=*}" == "$module" ]]; then printf '%s' "${entry#*=}"; fi
+    done
+}
+
 update_active_module_symlink() {
     local module_name=$1
     local target_dir=$2
@@ -898,6 +914,33 @@ for module_name in "${MODULES[@]}"; do
             "下载的软件包校验结果与校验文件内容不一致" \
             "等待下一个检测周期或者稍后尝试")"
         overall_status=1
+        continue
+    fi
+
+    if ! systemd_unit=$(systemd_unit_for_module "$module_name"); then
+        log "ERROR! invalid or duplicate UPGRADE_SYSTEMD_UNITS mapping"
+        overall_status=1
+        continue
+    fi
+    if [[ -n "$systemd_unit" ]]; then
+        if [[ "$first_install" != 0 || "$file_verify" != sha256sum ]]; then
+            log "ERROR! systemd upgrades require an existing service and FILE_VERIFY=sha256sum"
+            overall_status=1
+            continue
+        fi
+        checksum=$(awk -v file="$target_filename" 'NR == 1 && ($2 == file || $2 == "*" file) {print $1}' "$package_file.sha256sum")
+        if env -i PATH="$PATH" HOME="${HOME:-/}" bash "$script_dir/upgrade_systemd_service.sh" \
+            "$deploy_root/$module_name" "$current_dir" "$package_file" "$systemd_unit" \
+            "$HEALTH_CHECK_INITIAL_WAIT_SECONDS" "$WAIT_SECONDS" "$RETRY_TIMES" "$checksum" \
+            200>&- >> "$LOGFILE" 2>&1; then
+            log "upgrade finished for ${module_name}: ${current_version} -> ${target_version} via ${systemd_unit}"
+            notify_info "$(format_upgrade_complete_notice "${module_name}/服务升级" "v${target_version}" "已完成版本升级：v${current_version} -> v${target_version}")"
+        else
+            status=$?
+            log "ERROR! systemd upgrade failed for $module_name (exit $status)"
+            notify_alert "$(format_error_notice "${module_name}/服务升级" "P1" "待确认" "systemd 升级失败，退出码 $status" "目标版本未通过验收" "请检查升级日志" "核对活动链接和服务状态，退出码 21 需要人工恢复")"
+            overall_status=1
+        fi
         continue
     fi
 

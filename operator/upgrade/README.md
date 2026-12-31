@@ -84,6 +84,19 @@ flock -n /tmp/operator-upgrade.lock -c true
 
 `upgrade.sh` 启动目标服务时保留当前终端的标准输入，并将输出同时写入终端和 `/opt/logs/upgrade.log`。如果启动脚本需要交互输入（例如 node 的 secrets vault 密码），必须从前台交互终端升级；非交互定时任务不能完成这类提示。
 
+## 升级由 systemd 托管的服务
+
+对于已安装并运行的服务，在 `upgrade-modules.conf` 中按升级顺序登记模块名，并在 `.env` 中显式配置对应的单元。例如同一台机器部署 Orchestrator 和 Hub 时可使用以下设置。
+
+```bash
+FILE_VERIFY="sha256sum"
+UPGRADE_SYSTEMD_UNITS="orchestrator=orchestrator.service orchestrator-hub=orchestrator-machine-hub.service"
+```
+
+未映射的模块继续走通用流程。映射只适用于 Linux，要求单元的 `WorkingDirectory` 为 `/opt/deploy/<模块名>` 活动链接，启动命令也必须从该链接解析版本。服务应在主进程退出时及时结束。初次安装和单元配置由运维完成。部署升级器时将 `upgrade_systemd_service.sh` 与 `upgrade.sh` 一起更新。
+
+该模式要求服务包的 `prepare`、`copy-config` 和 `post-copy` 可在旧服务运行时执行，只复制静态配置，持久化数据放在版本目录外。升级器在私有目录校验 SHA-256，完成三个阶段后由 systemd 停服，原子切换链接并启动。健康检查、冒烟测试和 `finalize` 全部成功后确认升级。切换失败时恢复原链接、启动旧单元并再次验收。日志中退出码 21 表示恢复失败，需要立即人工处置。回退只涉及当前服务和链接，数据库迁移必须兼容旧版本。此模式不执行通用配置上传步骤。
+
 ## 项目升级钩子
 
 纳入统一升级流程的每个安装包必须包含可执行的 `scripts/upgrade.sh`，接口固定为：
