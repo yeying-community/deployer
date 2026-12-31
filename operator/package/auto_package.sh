@@ -174,6 +174,7 @@ fi
 selected_repositories=()
 selected_tags=()
 overall_status=0
+published_audit_status=0
 repository_lock_fds=()
 previous_repository_index=""
 previous_repository_selected=0
@@ -190,6 +191,22 @@ release_auto_package_locks() {
     [[ -z "$temporary_repositories" ]] || rm -f "$temporary_repositories"
 }
 trap release_auto_package_locks EXIT
+
+if [[ "$initialize" -eq 0 && "$check_only" -eq 0 ]]; then
+    temporary_repositories=$(mktemp "${TMPDIR:-/tmp}/auto-package-audit-repositories.XXXXXX")
+    printf '%s\n' "${repositories[@]}" > "$temporary_repositories"
+    log "checking retained published releases for missing WebDAV artifacts"
+    set +e
+    COMPILE_PACKAGES_LOG_FILE="$log_file" \
+        "$compile_script" --verify-published --repositories-file "$temporary_repositories" >/dev/null 2>&1
+    published_audit_status=$?
+    set -e
+    rm -f "$temporary_repositories"
+    temporary_repositories=""
+    if [[ "$published_audit_status" -ne 0 ]]; then
+        log "ERROR! published artifact repair check failed with exit code ${published_audit_status}; details: ${log_file}"
+    fi
+fi
 
 repository_index=0
 for repository in "${repositories[@]}"; do
@@ -392,7 +409,7 @@ if [[ "$overall_status" -ne 0 ]]; then
 fi
 if [[ ${#selected_repositories[@]} -eq 0 ]]; then
     log "no opted-in repositories need a package release"
-    exit 0
+    exit "$published_audit_status"
 fi
 if [[ "$check_only" -eq 1 ]]; then
     log "check-only: would publish repositories: ${selected_repositories[*]}"
@@ -426,5 +443,8 @@ set -e
 if [[ "$compile_status" -ne 0 ]]; then
     log "ERROR! automatic release failed with exit code ${compile_status}; successful repositories retain their own checkpoints, failed tags remain pending"
     exit "$compile_status"
+fi
+if [[ "$published_audit_status" -ne 0 ]]; then
+    exit "$published_audit_status"
 fi
 log "automatic release completed for: ${selected_repositories[*]}"

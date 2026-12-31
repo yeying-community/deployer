@@ -61,6 +61,8 @@ tail -f /opt/logs/package.log
 
 发布前脚本会将全部制品和清单保存在 `/opt/package`。只有制品、可选校验文件和清单都上传成功后，才会写入本地 `.published` 完成标记。传输脚本会先比较远端同名文件，内容一致时跳过上传，内容不同或远端无法验证时失败保护版本。重试时脚本会复用保留的清单和制品；若清单缺失，则按原 tag 重建并复用 `/opt/package` 中仍存在的同名制品。脚本会验证已存在文件，发现内容不一致时停止上传，避免覆盖远端制品。
 
+自动打包定时检查也会核对每个自动名单仓库最近发布版本的远端制品、校验文件和清单是否存在。发现缺失时，若 `/opt/package` 中仍保留通过 manifest 校验的本地文件，会沿用原版本补传，不创建新 tag，也不重新构建。自动检查只用 HTTP HEAD 核对存在性，只有开始补传时才比较远端内容。若 WebDAV 因 HTTP 507 拒绝补传，日志会标明空间或配额问题，后续自动检查周期会再次尝试。清理 `/opt/package` 前应确认近期发布制品无需作为 WebDAV 丢失后的恢复副本。
+
 WebDAV 返回 HTTP 507 时，终端会说明远端存储空间或配额不足并停止对该错误重试。其他上传失败会继续重试，并在终端提示查看 `/opt/logs/package.log`。HTTP 状态和服务端响应也保存在 `/opt/logs/transfer-packages.log`。释放或扩充远端存储空间后，重新运行相同的 `compile_packages.sh --publish` 命令即可恢复未完成发布。
 
 编译器在临时 detached worktree 和空输出目录中构建，拒绝不干净或无法安全快进的仓库，不会把构建输出写入项目工作区。成功上传表示制品已发布；是否升级由 `upgrade/upgrade.sh` 单独控制。
@@ -155,4 +157,5 @@ bash operator/package/tests/test_compile_profile.sh
 bash operator/package/tests/test_auto_package.sh
 bash operator/package/tests/test_auto_package_state.sh
 bash operator/package/tests/test_transfer_log_path.sh
+bash operator/package/tests/test_transfer_exists.sh
 ```

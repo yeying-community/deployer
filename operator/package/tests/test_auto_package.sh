@@ -52,6 +52,10 @@ CONFIG
 cat > "$tmp_dir/compile-stub.sh" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
+if [[ "${1:-}" == --verify-published ]]; then
+    printf '%s\n' "$*" >> "$AUTO_PACKAGE_TEST_AUDITS"
+    exit 0
+fi
 printf '%s\n' "$*" >> "$AUTO_PACKAGE_TEST_CALLS"
 repositories_file=""
 state_dir=""
@@ -80,12 +84,14 @@ run_auto() {
     AUTO_PACKAGE_LOCK_FILE="$tmp_dir/auto.lock" \
     AUTO_PACKAGE_LOG_FILE="$tmp_dir/auto.log" \
     AUTO_PACKAGE_TEST_CALLS="$tmp_dir/calls.log" \
+    AUTO_PACKAGE_TEST_AUDITS="$tmp_dir/audits.log" \
     AUTO_PACKAGE_TEST_BUSY_REPOSITORY="${AUTO_PACKAGE_TEST_BUSY_REPOSITORY:-}" \
         bash "$script_dir/auto_package.sh" "$@"
 }
 
 run_auto --initialize
 grep -q "detailed log file: $tmp_dir/auto.log" "$tmp_dir/auto.log"
+[[ ! -e "$tmp_dir/audits.log" ]]
 router_initial=$(git -C "$tmp_dir/code/router" rev-parse refs/remotes/origin/main)
 homepage_initial=$(git -C "$tmp_dir/code/homepage" rev-parse refs/remotes/origin/main)
 [[ "$(cat "$tmp_dir/state/router.source")" == "$router_initial" ]]
@@ -94,6 +100,8 @@ homepage_initial=$(git -C "$tmp_dir/code/homepage" rev-parse refs/remotes/origin
 
 run_auto
 [[ ! -e "$tmp_dir/calls.log" ]]
+[[ "$(wc -l < "$tmp_dir/audits.log" | tr -d ' ')" == 1 ]]
+[[ "$(cat "$tmp_dir/audits.log")" == *"--verify-published"* ]]
 
 # A documentation-only change advances the checkpoint without publishing.
 printf 'docs-only update\n' >> "$tmp_dir/code/router/README.md"
@@ -119,6 +127,7 @@ grep -q 'package task is already running for router, skip this repository' "$tmp
 grep -q 'no configured package inputs changed for homepage' "$tmp_dir/busy.log"
 run_auto --check
 [[ ! -e "$tmp_dir/calls.log" ]]
+[[ "$(wc -l < "$tmp_dir/audits.log" | tr -d ' ')" == 3 ]]
 [[ "$(cat "$tmp_dir/state/router.source")" == "$router_before_check" ]]
 run_auto
 [[ "$(wc -l < "$tmp_dir/calls.log" | tr -d ' ')" == 1 ]]

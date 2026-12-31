@@ -11,7 +11,7 @@ init_log_file "${TRANSFER_PACKAGES_LOG_FILE:-/opt/logs/transfer-packages.log}"
 log "detailed log file: ${LOGFILE}"
 
 env_file="${WEBDAV_PACKAGE_ENV_FILE:-${script_dir}/.env}"
-package_root="/opt/package"
+package_root="${TRANSFER_PACKAGES_ROOT:-/opt/package}"
 webdav_dir_url=""
 AUTH_ARGS=()
 
@@ -19,6 +19,7 @@ usage() {
     log "Usage:"
     log "  $0 upload <filename>"
     log "  $0 download <filename>"
+    log "  $0 exists <filename>"
     log "Notes:"
     log "  - local directory is fixed to ${package_root}"
     log "  - auth is read from ${env_file}"
@@ -164,6 +165,23 @@ remote_file_url=$(build_remote_url "$webdav_dir_url" "$filename") || {
 }
 
 case "$operation" in
+    exists)
+        remote_status=$(curl -sS -o /dev/null -w "%{http_code}" -I "${AUTH_ARGS[@]}" "$remote_file_url") || remote_status=000
+        case "$remote_status" in
+            200)
+                log "remote file exists: ${filename}"
+                exit 0
+                ;;
+            404)
+                log "remote file is missing: ${filename}"
+                exit 3
+                ;;
+            *)
+                log "ERROR! unable to check remote file (HTTP ${remote_status}): ${filename}"
+                exit 4
+                ;;
+        esac
+        ;;
     upload)
         local_file="${package_root}/${filename}"
         if [[ ! -f "$local_file" ]]; then
