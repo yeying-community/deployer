@@ -31,6 +31,11 @@ cat > "$tmp_dir/operator/package/transfer_packages.sh" <<'STUB'
 set -euo pipefail
 root=$RETRY_TEST_ROOT
 filename=$2
+if [[ "$1" == exists ]]; then
+    [[ -f "$root/remote/$filename" ]] && exit 0
+    exit 3
+fi
+[[ "$1" == upload ]] || exit 2
 printf '%s\n' "$filename" >> "$root/transfers"
 # Every file and the manifest must already be retained before the first upload.
 manifest=$(find "$root/packages" -name 'release-manifest-*.json' | head -n 1)
@@ -105,6 +110,14 @@ run_compile() {
             return 1
         }
 }
+run_verify_published() {
+    PATH="$tmp_dir/bin:$PATH" COMPILE_PACKAGES_LOG_FILE="$tmp_dir/package.log" \
+    COMPILE_PACKAGES_LOCK_FILE="$tmp_dir/package.lock" \
+        bash "$tmp_dir/operator/package/compile_packages.sh" --verify-published --repositories-file "$tmp_dir/operator/package/manual-package.conf" > "$tmp_dir/verify.log" 2>&1 || {
+            cat "$tmp_dir/verify.log"
+            return 1
+        }
+}
 expect_failure() {
     if run_compile "$@"; then echo 'expected publish failure' >&2; exit 1; fi
 }
@@ -138,6 +151,15 @@ transfers=$(wc -l < "$tmp_dir/transfers" | tr -d ' ')
 run_compile
 assert_count transfers "$transfers"
 assert_count builds 1
+
+# A later remote cleanup must be repaired from the retained, validated release.
+first_sidecar="${first_package}.sha256sum"
+rm "$tmp_dir/remote/$first_package" "$tmp_dir/remote/$first_sidecar"
+run_verify_published
+[[ -f "$tmp_dir/remote/$first_package" && -f "$tmp_dir/remote/$first_sidecar" ]]
+grep -q 'restoring from retained local artifacts: sample v1.0.1' "$tmp_dir/package.log"
+assert_count builds 1
+[[ "$(git -C "$repo" tag --list | wc -l | tr -d ' ')" == 1 ]]
 
 # Explicit/automatic pending tags reuse the retained files and advance state only after publication.
 rm "$manifest.published" "$tmp_dir/remote/${manifest##*/}"

@@ -7,6 +7,7 @@ if [[ $# -eq 0 ]]; then
 fi
 release_bump="patch"
 publish_requested=0
+verify_published_requested=0
 release_unit_versions=()
 release_tags=()
 repositories_file_override=""
@@ -14,6 +15,7 @@ success_state_dir=""
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --publish) publish_requested=1; shift ;;
+        --verify-published) verify_published_requested=1; shift ;;
         --bump)
             [[ $# -ge 2 ]] || { printf '%s\n' "--bump requires patch, minor, or major" >&2; exit 2; }
             release_bump="$2"; shift 2 ;;
@@ -32,11 +34,18 @@ while [[ $# -gt 0 ]]; do
             [[ $# -ge 2 ]] || { printf '%s\n' "--success-state-dir requires a state directory" >&2; exit 2; }
             success_state_dir="$2"; shift 2 ;;
         --help|-h)
-            printf 'Usage: %s --publish [--bump patch|minor|major] [--tag REPOSITORY:vVERSION] [--unit-version REPOSITORY:UNIT=VERSION ...] [--repositories-file FILE] [--success-state-dir DIR]\n' "$0"; exit 0 ;;
-    *) printf 'Unknown option: %s\nUsage: %s --publish [--bump patch|minor|major] [--tag REPOSITORY:vVERSION] [--unit-version REPOSITORY:UNIT=VERSION ...] [--repositories-file FILE] [--success-state-dir DIR]\n' "$1" "$0" >&2; exit 2 ;;
+            printf 'Usage: %s --publish [--bump patch|minor|major] [--tag REPOSITORY:vVERSION] [--unit-version REPOSITORY:UNIT=VERSION ...] [--repositories-file FILE] [--success-state-dir DIR]\n       %s --verify-published [--repositories-file FILE]\n' "$0" "$0"; exit 0 ;;
+    *) printf 'Unknown option: %s\nUsage: %s --publish [--bump patch|minor|major] [--tag REPOSITORY:vVERSION] [--unit-version REPOSITORY:UNIT=VERSION ...] [--repositories-file FILE] [--success-state-dir DIR]\n       %s --verify-published [--repositories-file FILE]\n' "$1" "$0" "$0" >&2; exit 2 ;;
     esac
 done
-[[ "$publish_requested" -eq 1 ]] || { printf '%s\n' 'Usage: compile_packages.sh --publish [--bump patch|minor|major] [--tag REPOSITORY:vVERSION] [--unit-version REPOSITORY:UNIT=VERSION ...] [--repositories-file FILE] [--success-state-dir DIR]' >&2; exit 2; }
+if [[ "$verify_published_requested" -eq 1 ]]; then
+    [[ "$publish_requested" -eq 0 && ${#release_unit_versions[@]} -eq 0 && ${#release_tags[@]} -eq 0 && "$success_state_dir" == "" && "$release_bump" == "patch" ]] || {
+        printf '%s\n' '--verify-published cannot be combined with release creation options' >&2
+        exit 2
+    }
+else
+    [[ "$publish_requested" -eq 1 ]] || { printf '%s\n' 'Usage: compile_packages.sh --publish [--bump patch|minor|major] [--tag REPOSITORY:vVERSION] [--unit-version REPOSITORY:UNIT=VERSION ...] [--repositories-file FILE] [--success-state-dir DIR]' >&2; exit 2; }
+fi
 [[ "$release_bump" == patch || "$release_bump" == minor || "$release_bump" == major ]] || { printf 'Invalid bump type: %s (expected patch, minor, or major)\n' "$release_bump" >&2; exit 2; }
 
 set -euo pipefail
@@ -300,9 +309,54 @@ upload_with_retry() {
     return 1
 }
 
+check_published_release_remote() {
+    local manifest=$1 manifest_name=$2 package_name=$3 check_status=0 missing=0
+    REMOTE_MISSING_FILES=()
+
+    while IFS= read -r package_name; do
+        [[ -n "$package_name" ]] || continue
+        check_status=0
+        bash "$transfer_script" exists "$package_name" 200>&- >> "$LOGFILE" 2>&1 || check_status=$?
+        case "$check_status" in
+            0) ;;
+            3) REMOTE_MISSING_FILES+=("$package_name"); missing=1 ;;
+            *)
+                log "ERROR! unable to verify published release file on WebDAV: ${package_name}"
+                return 1
+                ;;
+        esac
+        if verify_algorithm_enabled; then
+            check_status=0
+            bash "$transfer_script" exists "${package_name}.${file_verify}" 200>&- >> "$LOGFILE" 2>&1 || check_status=$?
+            case "$check_status" in
+                0) ;;
+                3) REMOTE_MISSING_FILES+=("${package_name}.${file_verify}"); missing=1 ;;
+                *)
+                    log "ERROR! unable to verify published release file on WebDAV: ${package_name}.${file_verify}"
+                    return 1
+                    ;;
+            esac
+        fi
+    done < <(jq -r '.artifacts[].package' "$manifest")
+
+    check_status=0
+    bash "$transfer_script" exists "$manifest_name" 200>&- >> "$LOGFILE" 2>&1 || check_status=$?
+    case "$check_status" in
+        0) ;;
+        3) REMOTE_MISSING_FILES+=("$manifest_name"); missing=1 ;;
+        *)
+            log "ERROR! unable to verify published release file on WebDAV: ${manifest_name}"
+            return 1
+            ;;
+    esac
+
+    (( missing == 0 )) || return 3
+    return 0
+}
+
 retry_existing_release_upload() {
     local repository=$1 tag=$2 source_commit=$3
-    local manifest_name manifest package_name marker digest saved_digest
+    local manifest_name manifest package_name marker digest saved_digest remote_status
     local failed=0
 
     manifest_name=$(release_manifest_filename "$repository" "${tag#v}" "$source_commit")
@@ -325,8 +379,22 @@ retry_existing_release_upload() {
         saved_digest=$(cat "$marker")
     fi
     if [[ "$saved_digest" == "$digest" ]]; then
-        log "release already published: ${repository} ${tag}"
-        return 0
+        remote_status=0
+        check_published_release_remote "$manifest" "$manifest_name" "" || remote_status=$?
+        case "$remote_status" in
+            0)
+                log "release already published and remote files verified: ${repository} ${tag}"
+                return 0
+                ;;
+            3)
+                log "published release is missing remote files; restoring from retained local artifacts: ${repository} ${tag}"
+                log "missing remote files: ${REMOTE_MISSING_FILES[*]}"
+                ;;
+            *)
+                log "ERROR! published release verification failed: ${repository} ${tag}"
+                return 1
+                ;;
+        esac
     fi
 
     log "publishing retained release: ${repository} ${tag}"
@@ -773,17 +841,21 @@ fi
 
 mkdir -p "$package_root"
 
-log "\nbegin check code status [$(date)]"
-log "runtime PATH: ${PATH}"
-if ensure_go_in_path; then
-    log "go command detected: $(command -v go)"
+if [[ "$verify_published_requested" -eq 1 ]]; then
+    log "\nbegin checking retained published releases [$(date)]"
 else
-    log "WARN! go command not found in PATH before module checks"
-fi
-if ensure_release_notes_codex; then
-    log "release notes codex detected: ${RELEASE_NOTES_CODEX_BIN}"
-else
-    log "WARN! release notes codex not found before module checks"
+    log "\nbegin check code status [$(date)]"
+    log "runtime PATH: ${PATH}"
+    if ensure_go_in_path; then
+        log "go command detected: $(command -v go)"
+    else
+        log "WARN! go command not found in PATH before module checks"
+    fi
+    if ensure_release_notes_codex; then
+        log "release notes codex detected: ${RELEASE_NOTES_CODEX_BIN}"
+    else
+        log "WARN! release notes codex not found before module checks"
+    fi
 fi
 
 for module_name in "${MODULES[@]}"; do
@@ -824,6 +896,30 @@ for module_name in "${MODULES[@]}"; do
     if [[ ! -d "${module_dir}/.git" ]]; then
         log "ERROR! not a git repository: ${module_dir}"
         overall_status=1
+        continue
+    fi
+
+    if [[ "$verify_published_requested" -eq 1 ]]; then
+        release_state=$(latest_release_source "$module_dir" || true)
+        if [[ -z "$release_state" ]]; then
+            log "no release tag available for published artifact check: ${module_name}"
+            continue
+        fi
+        read -r latest_tag source_commit <<< "$release_state"
+        resume_status=0
+        retry_existing_release_upload "$module_name" "$latest_tag" "$source_commit" || resume_status=$?
+        case "$resume_status" in
+            0)
+                log "published release verified: ${module_name} ${latest_tag}"
+                ;;
+            2)
+                log "ERROR! retained local manifest is unavailable; cannot verify or restore ${module_name} ${latest_tag}"
+                overall_status=1
+                ;;
+            *)
+                overall_status=1
+                ;;
+        esac
         continue
     fi
 
